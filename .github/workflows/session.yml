@@ -72,6 +72,16 @@ on:
         type: string
         required: false
         default: ""
+      device_language:
+        description: "Simulator の端末の言語（例: de / ko / zh-Hans。空なら既定の英語のまま。device_locale と両方指定する）。caller は type: choice の固定選択肢から選んだ値だけを渡す（参照: PROJECT.md「端末の言語を caller から渡す」）"
+        type: string
+        required: false
+        default: ""
+      device_locale:
+        description: "Simulator の端末の地域（例: de_DE / ko_KR。device_language と両方指定する）"
+        type: string
+        required: false
+        default: ""
       serve_sim:
         description: "serve-sim を起動する（全 Simulator をブラウザから見る・操作する preview UI :3200）"
         type: string
@@ -177,12 +187,29 @@ jobs:
           path: wda-dd/Build/Products
           key: wda-${{ env.WDA_REF }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}
 
+      # 検証のスクリプトは simtunnel の checkout 後でないと呼べないため、「入力を検証」とは別の step で Simulator の起動前に行う
+      - name: 端末の言語の入力を検証
+        env:
+          DEVICE_LANGUAGE: ${{ inputs.device_language }}
+          DEVICE_LOCALE: ${{ inputs.device_locale }}
+        run: ./simtunnel/runner/set-simulator-language.sh validate
+
       - name: Simulator を起動
         timeout-minutes: 15
         env:
           DEVICE: ${{ inputs.device }}
           SIMULATORS: ${{ inputs.simulators }}
         run: ./simtunnel/runner/boot-simulator.sh "$DEVICE" "$SIMULATORS"
+
+      # アプリの launch と WDA の起動より前に設定し、セッション中に言語を変える操作を要らなくする
+      # （セッション中に設定アプリで言語を変えると WDA に接続できなくなった。参照: PROJECT.md「端末の言語を caller から渡す」）
+      - name: 端末の言語を設定
+        if: inputs.device_language != ''
+        timeout-minutes: 15
+        env:
+          DEVICE_LANGUAGE: ${{ inputs.device_language }}
+          DEVICE_LOCALE: ${{ inputs.device_locale }}
+        run: ./simtunnel/runner/set-simulator-language.sh apply $SIMULATOR_UDIDS
 
       - name: アプリを install / launch
         timeout-minutes: 10
