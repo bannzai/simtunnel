@@ -363,7 +363,7 @@ runner の Simulator の端末の言語は既定で英語。ホーム画面・�
 
 - **セッション中に言語を変えない**: セッション中に設定アプリで端末の言語を変えると、WDA に接続できなくなり run が失敗で終わった（実測: 2026-11-27、bannzai/quickbuy の run 45964828165）。言語はセッションの起動前に決める
 - **agentd には足さない**: 言語の設定には `simctl spawn` が要り、agentd の許可リストに入れるとシミュレータ内での任意実行につながる（「simtunnel-agentd」参照）。そのため workflow の入力にしている
-- **入力の検証**: 2 つは両方渡すか両方空にする（片方だけは不正）。値は文字種 `[A-Za-z0-9_-]`・先頭は英数字（`-array` のように `defaults` のオプションとして読まれる値を通さないため）・32 文字までに限り、外れた値は Simulator の起動前に workflow を失敗させる。拒否した値は run ログに出さない。caller はさらに `type: choice` の固定選択肢から選んだ値だけを渡す
+- **入力の検証**: 2 つは両方渡すか両方空にする（片方だけは不正）。値は文字種 `[A-Za-z0-9_-]`・先頭は英数字（`-array` のように `defaults` のオプションとして読まれる値を通さないため）・32 文字までに限り、外れた値は Simulator の起動前に workflow を失敗させる。拒否した値は検証のエラーの文に含めない（入力の値そのものは、`launch_args` と同じく step の `env:` として run ログの step の見出しに表示される）。caller はさらに `type: choice` の固定選択肢から選んだ値だけを渡す
 - **Maestro flow の文言**: 言語を渡したセッションでは、システムダイアログやアプリの文言もその言語で出る。`setup.yml` が英語の文言でタップしている flow は通らなくなるため、文言ではなく `id` や `permissions` で書く
 
 caller の例（言語コードを選択肢の値にし、地域は `with:` の式でハードコードから引く。別 job は要らない）:
@@ -372,6 +372,9 @@ caller の例（言語コードを選択肢の値にし、地域は `with:` の�
 on:
   workflow_dispatch:
     inputs:
+      session:
+        required: true
+        default: dev
       language_preset:
         description: "Simulator の端末の言語"
         type: choice
