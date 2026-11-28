@@ -1,23 +1,34 @@
 name: runner-test
 
-# Secrets を使わないため pull_request で動かしてよい (mcp-ci・human-verification-check と同じ)。
-# workflow_dispatch のみにする方針は Secrets / OIDC を使う session 系 workflow が対象 (PROJECT.md「リポジトリ公開に耐える安全性」)
 on:
   pull_request:
     paths:
-      - "runner/set-simulator-language.sh"
-      - "runner/test/test-set-simulator-language.sh"
       - ".github/workflows/runner-test.yml"
-  workflow_dispatch:
 
 permissions: {}
 
 jobs:
-  # xcrun を偽物に差し替えるテストだけを流す。macOS の runner は要らないため ubuntu で動かす
-  set-simulator-language:
+  break-check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - run: bash runner/test/test-set-simulator-language.sh
+      - run: |
+          set -u
+          S=runner/set-simulator-language.sh
+          cp "$S" /tmp/orig.sh
+          echo "== 壊さない"; bash runner/test/test-set-simulator-language.sh || exit 1
+          check() {
+            cp /tmp/orig.sh "$S"; sed -i "$2" "$S"
+            if cmp -s /tmp/orig.sh "$S"; then echo "BREAK NOT APPLIED: $1"; exit 1; fi
+            if bash runner/test/test-set-simulator-language.sh >/tmp/out 2>&1; then echo "NOT CAUGHT: $1"; exit 1; fi
+            echo "caught: $1 -> $(head -1 /tmp/out)"
+          }
+          check "先頭英数字の制限を外す" 's/\^\[A-Za-z0-9\]\[A-Za-z0-9_-\]\*\$/^[A-Za-z0-9_-]+$/'
+          check "長さ上限を外す" 's/-le 32/-le 99/'
+          check "片方だけの検査を外す" 's/  if \[ -z "\${DEVICE_LANGUAGE:-}" \] || \[ -z "\${DEVICE_LOCALE:-}" \]; then/  if false; then/'
+          check "拒否した値をログに出す" 's/が不正（先頭/が不正 ${value}（先頭/'
+          check "再起動をやめる" 's/^      xcrun simctl shutdown "\$u"/      :/'
+          check "地域を書かない" 's/^      xcrun simctl spawn "\$u" defaults write -g AppleLocale.*/      :/'
+          check "空の時に早く抜けない" 's/^      exit 0$/      :/'
