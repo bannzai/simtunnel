@@ -23,7 +23,7 @@ validate_value() {
   }
 }
 
-# DEVICE_LANGUAGE と DEVICE_LOCALE を検証する。両方空なら 0、両方指定なら 0、それ以外は exit 1
+# DEVICE_LANGUAGE と DEVICE_LOCALE を検証する。両方空か、両方指定で値が形式に合えば 0、それ以外は exit 1
 validate() {
   if [ -z "${DEVICE_LANGUAGE:-}" ] && [ -z "${DEVICE_LOCALE:-}" ]; then
     return 0
@@ -49,13 +49,13 @@ case "$MODE" in
       exit 0
     fi
     [ "$#" -ge 1 ] || { echo "apply には Simulator の UDID が要る" >&2; exit 1; }
-    for u in "$@"; do
-      xcrun simctl spawn "$u" defaults write -g AppleLanguages -array "$DEVICE_LANGUAGE"
-      xcrun simctl spawn "$u" defaults write -g AppleLocale -string "$DEVICE_LOCALE"
+    for udid in "$@"; do
+      xcrun simctl spawn "$udid" defaults write -g AppleLanguages -array "$DEVICE_LANGUAGE"
+      xcrun simctl spawn "$udid" defaults write -g AppleLocale -string "$DEVICE_LOCALE"
       # 起動中のプロセス (SpringBoard 等) は設定を読み直さないため、起動し直して反映する
-      xcrun simctl shutdown "$u"
-      xcrun simctl bootstatus "$u" -b
-      echo "language set: ${DEVICE_LANGUAGE} / ${DEVICE_LOCALE} -> ${u}"
+      xcrun simctl shutdown "$udid"
+      xcrun simctl bootstatus "$udid" -b
+      echo "language set: ${DEVICE_LANGUAGE} / ${DEVICE_LOCALE} -> ${udid}"
     done
     ;;
   *)

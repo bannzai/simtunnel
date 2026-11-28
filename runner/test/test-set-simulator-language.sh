@@ -19,6 +19,10 @@ cat >"${BIN_DIR}/xcrun" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 printf '%s\n' "$*" >>"${TEST_LOG_DIR}/xcrun-calls"
+# XCRUN_FAIL_ON と引数の全体が一致した呼び出しだけ失敗させる（失敗した外部呼び出しのテスト用）
+if [ "$*" = "${XCRUN_FAIL_ON:-}" ]; then
+  exit 1
+fi
 EOF
 chmod +x "${BIN_DIR}/xcrun"
 
@@ -30,6 +34,7 @@ run_script() {
   env \
     PATH="${BIN_DIR}:$PATH" \
     TEST_LOG_DIR="$LOG_DIR" \
+    XCRUN_FAIL_ON="${XCRUN_FAIL_ON:-}" \
     DEVICE_LANGUAGE="$1" \
     DEVICE_LOCALE="$2" \
     "${REPO_ROOT}/runner/set-simulator-language.sh" "${@:3}" >"${LOG_DIR}/output" 2>&1
@@ -103,6 +108,25 @@ simctl shutdown sim-2
 simctl bootstatus sim-2 -b
 EOF
 diff -u "${LOG_DIR}/expected-calls" "${LOG_DIR}/xcrun-calls" >"${LOG_DIR}/diff" || fail "xcrun の呼び出しが期待と違う: $(cat "${LOG_DIR}/diff")"
+
+# xcrun が失敗したら、そこで止まって非 0 で終わり、後続の呼び出し・次の台の処理・完了の出力をしない
+# （設定されないままセッションが開くのを防ぐ）
+for failing_call in \
+  "simctl spawn sim-1 defaults write -g AppleLanguages -array de" \
+  "simctl spawn sim-1 defaults write -g AppleLocale -string de_DE" \
+  "simctl shutdown sim-1" \
+  "simctl bootstatus sim-1 -b"; do
+  XCRUN_FAIL_ON="$failing_call" run_script de de_DE apply sim-1 sim-2
+  assert_status 1
+  [ "$(tail -1 "${LOG_DIR}/xcrun-calls")" = "$failing_call" ] || fail "「${failing_call}」の失敗の後も xcrun が呼ばれた: $(cat "${LOG_DIR}/xcrun-calls")"
+  ! grep -q "sim-2" "${LOG_DIR}/xcrun-calls" || fail "「${failing_call}」の失敗の後に 2 台目を処理した"
+  ! grep -qF "language set:" "${LOG_DIR}/output" || fail "「${failing_call}」の失敗の後に完了の出力が出た"
+done
+# 2 台目の失敗でも非 0 で終わる（1 台目の完了の出力は出てよい）
+XCRUN_FAIL_ON="simctl bootstatus sim-2 -b" run_script de de_DE apply sim-1 sim-2
+assert_status 1
+grep -qF "language set: de / de_DE -> sim-1" "${LOG_DIR}/output" || fail "1 台目の完了の出力が無い"
+! grep -qF -- "-> sim-2" "${LOG_DIR}/output" || fail "失敗した 2 台目の完了の出力が出た"
 
 # 値があるのに UDID が無い apply は失敗する
 run_script de de_DE apply
