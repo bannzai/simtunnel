@@ -1,0 +1,23 @@
+name: runner-test
+
+# Secrets を使わないため pull_request で動かしてよい (mcp-ci・human-verification-check と同じ)。
+# workflow_dispatch のみにする方針は Secrets / OIDC を使う session 系 workflow が対象 (PROJECT.md「リポジトリ公開に耐える安全性」)
+on:
+  pull_request:
+    paths:
+      - "runner/set-simulator-language.sh"
+      - "runner/test/test-set-simulator-language.sh"
+      - ".github/workflows/runner-test.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  # xcrun を偽物に差し替えるテストだけを流す。macOS の runner は要らないため ubuntu で動かす
+  set-simulator-language:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - run: bash runner/test/test-set-simulator-language.sh

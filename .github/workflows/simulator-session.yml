@@ -46,6 +46,13 @@ on:
         required: false
         default: none
         options: [none, uitest]
+      # 端末の言語も固定選択肢から選び、言語と地域の実値は下の with: にハードコードする（参照: PROJECT.md「端末の言語を caller から渡す」）
+      language_preset:
+        description: "Simulator の端末の言語（none = 既定の英語 / de = ドイツ語 / ko = 韓国語）"
+        type: choice
+        required: false
+        default: none
+        options: [none, de, ko]
       sample_app:
         description: "リポジトリ内のサンプルアプリ (iOSProject) をビルドして launch する"
         required: false
@@ -79,6 +86,8 @@ jobs:
       build_extra_args: ${{ inputs.build_extra_args }}
       # 選択肢のキーから引数列を引く。実値は workflow 内にハードコードし、run: へ展開しない
       launch_args: ${{ inputs.launch_preset == 'uitest' && '-UITEST 1' || '' }}
+      device_language: ${{ inputs.language_preset != 'none' && inputs.language_preset || '' }}
+      device_locale: ${{ inputs.language_preset == 'de' && 'de_DE' || inputs.language_preset == 'ko' && 'ko_KR' || '' }}
       serve_sim: ${{ inputs.serve_sim }}
     secrets:
       TS_OIDC_CLIENT_ID: ${{ secrets.TS_OIDC_CLIENT_ID }}

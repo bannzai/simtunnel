@@ -357,6 +357,47 @@ jobs:
 
 `type: choice` を使う原則（選択肢に無い値は dispatch 自体が拒否される・実値は workflow 内にハードコード）はどちらのケースでも共通。代替として「バリエーションごとに caller workflow を分ける」（ファイルそのものが許可リストになる）方式も同等の安全性を持つ。
 
+#### 端末の言語を caller から渡す: `device_language` / `device_locale`
+
+runner の Simulator の端末の言語は既定で英語。ホーム画面・設定アプリ・ウィジェットのように、アプリの起動引数 (`-AppleLanguages`) が届かない画面を英語以外で確かめる時は、`session.yml` の `device_language`（例: `de` / `ko` / `zh-Hans`）と `device_locale`（例: `de_DE` / `ko_KR`）を渡す。runner は Simulator を起動した直後に `simctl spawn <udid> defaults write -g AppleLanguages` / `AppleLocale` を書き、Simulator を起動し直してから、アプリの install / launch・Maestro flow・WDA の起動へ進む（`runner/set-simulator-language.sh`）。
+
+- **セッション中に言語を変えない**: セッション中に設定アプリで端末の言語を変えると、WDA に接続できなくなり run が失敗で終わった（実測: 2026-11-27、bannzai/quickbuy の run 45964828165）。言語はセッションの起動前に決める
+- **agentd には足さない**: 言語の設定には `simctl spawn` が要り、agentd の許可リストに入れるとシミュレータ内での任意実行につながる（「simtunnel-agentd」参照）。そのため workflow の入力にしている
+- **入力の検証**: 2 つは両方渡すか両方空にする（片方だけは不正）。値は文字種 `[A-Za-z0-9_-]`・先頭は英数字（`-array` のように `defaults` のオプションとして読まれる値を通さないため）・32 文字までに限り、外れた値は Simulator の起動前に workflow を失敗させる。拒否した値は検証のエラーの文に含めない（入力の値そのものは、`launch_args` と同じく step の `env:` として run ログの step の見出しに表示される）。caller はさらに `type: choice` の固定選択肢から選んだ値だけを渡す
+- **Maestro flow の文言**: 言語を渡したセッションでは、システムダイアログやアプリの文言もその言語で出る。`setup.yml` が英語の文言でタップしている flow は通らなくなるため、文言ではなく `id` や `permissions` で書く
+
+caller の例（言語コードを選択肢の値にし、地域は `with:` の式でハードコードから引く。別 job は要らない）:
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      session:
+        required: true
+        default: dev
+      language_preset:
+        description: "Simulator の端末の言語"
+        type: choice
+        default: none
+        options: [none, de, ko]
+
+jobs:
+  session:
+    permissions:
+      id-token: write
+      contents: read
+    uses: bannzai/simtunnel/.github/workflows/session.yml@<commit SHA>
+    with:
+      session: ${{ inputs.session }}
+      device_language: ${{ inputs.language_preset != 'none' && inputs.language_preset || '' }}
+      device_locale: ${{ inputs.language_preset == 'de' && 'de_DE' || inputs.language_preset == 'ko' && 'ko_KR' || '' }}
+    secrets:
+      TS_OIDC_CLIENT_ID: ${{ secrets.TS_OIDC_CLIENT_ID }}
+      TS_OIDC_AUDIENCE: ${{ secrets.TS_OIDC_AUDIENCE }}
+```
+
+このリポジトリ自身の caller（`simulator-session.yml`）も同じ形の `language_preset` を持つ。`local/simtunnel up` は言語の入力を送らないため、言語を変えたセッションは `gh workflow run simulator-session.yml -f session=<session> -f language_preset=de` のように直接 dispatch する（以降の `status` / `screenshot` / `down` は `local/simtunnel` で行える）。
+
 #### ビルドに自由な step が必要なアプリ（Flutter 等）: build job 分割 + artifact 渡し
 
 `build_project` input（xcodebuild 直叩き）で表現できないビルド（Flutter の SDK セットアップ、ビルド前の secret 復元等）は、caller 側の **build job** で自由にビルドして Simulator 用 .app を artifact にアップロードし、session job へ `app_artifact` input で渡す。
@@ -413,7 +454,7 @@ jobs:
 
 - **runner 上で実行する**: maestro は WDA を使わず、自前の XCUITest ドライバを simctl で install する方式のため、ローカルから tailnet 越しの remote Simulator に対しては実行できない（公式 docs もローカル Xcode CLT 前提。https://docs.maestro.dev/get-started/supported-platform/ios.md ）
 - **自動検出（input なし）**: caller repo に `.maestro/flows/simtunnel/setup.yml` があれば実行、なければスキップ。無効化はファイルを消す / リネームする運用。既存 flow をそのまま使えるなら **symlink**（git は symlink を保持する）、launch 条件の制御が要るなら `launchApp` + `runFlow` で既存 flow を包む**薄いラッパー flow** を置く
-- **システムダイアログの文言分岐は permissions 事前許可で回避する**: runner の Simulator は英語ロケールのため、`tapOn: "許可"` のような日本語文言の条件タップは通らない（実測: 通知許可ダイアログが "Allow" で表示され flow が失敗）。setup.yml 側で `launchApp` の `permissions`（例: `notifications: allow`）を使いダイアログ自体を出さない
+- **システムダイアログの文言分岐は permissions 事前許可で回避する**: runner の Simulator は既定で英語ロケール（`device_language` を渡せば変わる。「端末の言語を caller から渡す」参照）のため、`tapOn: "許可"` のような日本語文言の条件タップは通らない（実測: 通知許可ダイアログが "Allow" で表示され flow が失敗）。setup.yml 側で `launchApp` の `permissions`（例: `notifications: allow`）を使いダイアログ自体を出さない
 - **実行順序はアプリ install / launch 後 → WDA 起動前**: maestro のドライバも WDA も XCUITest runner のため同時併用できない。直列に実行して干渉を避ける
 - **flow が失敗してもセッションは開く**: flow は補助であり、失敗してもセッション自体の価値は残る。失敗（maestro CLI のインストール失敗含む）は run summary に警告を出して WDA 起動へ進む
 - 実装は `runner/run-maestro.sh`（maestro CLI のインストール込み。caller repo の workspace ルートで実行される）
@@ -567,11 +608,13 @@ simtunnel/
 │   ├── macos-session.yml             # reusable workflow (workflow_call): macOS アプリセッションの実体（WDA-mac）
 │   ├── macos-app-session.yml         # workflow_dispatch: macOS 用の薄いラッパー（macos-session.yml を呼ぶ）
 │   ├── macos-app-spike.yml           # workflow_dispatch: macOS アプリ対応の go/no-go スパイク（issue #23 / 検証専用）
-│   └── mcp-ci.yml                    # pull_request (mcp/** の変更時): simtunnel-mcp の npm ci + 起動 smoke test（Secrets 不要）
+│   ├── mcp-ci.yml                    # pull_request (mcp/** の変更時): simtunnel-mcp の npm ci + 起動 smoke test（Secrets 不要）
+│   └── runner-test.yml               # pull_request (端末の言語の設定の変更時): test-set-simulator-language.sh（Secrets 不要）
 ├── iOSProject/                       # iOS サンプルアプリ（SwiftUI + SwiftData / deployment target iOS 26.x）
 ├── macOSProject/                     # macOS サンプルアプリ（swiftc ビルドの最小 SwiftUI。操作結果を accessibilityIdentifier に反映）
 ├── runner/                           # GHA 側スクリプト
 │   ├── boot-simulator.sh             # simctl boot + 起動待ち（複数ランタイム時は最新 iOS を優先）
+│   ├── set-simulator-language.sh     # device_language / device_locale の検証と、端末の言語の設定 + Simulator の起動し直し
 │   ├── macos-app-spike.sh            # macOS アプリ対応スパイクの実体（WebDriverAgentMac 単体起動 + 操作の実測）
 │   ├── install-app.sh                # app_zip_url の .app を install / launch（未指定ならスキップ）
 │   ├── install-artifact-app.sh       # app_artifact（caller build job の成果物）の .app を install / launch
@@ -587,6 +630,7 @@ simtunnel/
 │   ├── start-run-id-server.sh        # agentd の無い macOS セッションで :8200/status に run_id を返す（接続先の照合用）
 │   ├── test/test-agentd.py           # agentd の許可リスト検証（xcrun をスタブに差し替えて実行）
 │   ├── test/test-install-app.sh      # install-app.sh が app_zip_url の資格情報をログに出さないことの検証（curl 等をスタブに差し替えて実行）
+│   ├── test/test-set-simulator-language.sh # set-simulator-language.sh の入力の検証と simctl の呼び出しの検証（xcrun をスタブに差し替えて実行）
 │   ├── bridge.sh                     # socat: tailscale IF → 指定ポート（直接到達可能ならスキップ）
 │   └── keepalive.sh                  # duration_minutes までジョブを維持（WDA 死活監視付き）
 ├── local/
