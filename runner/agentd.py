@@ -430,7 +430,7 @@ class Agentd:
         return {"path": path, "bytes": size}
 
     def verb_record_download(self, body):
-        """停止済みの録画の動画を (読み出し用に開いたファイル, バイト数) で返す。ファイルを閉じるのは呼び出し側。
+        """停止済みの録画を (recordingId, 読み出し用に開いた動画のファイル, バイト数) で返す。ファイルを閉じるのは呼び出し側。
 
         返すのは finished_recordings にある録画だけで、ファイルパスはクライアントの値から組み立てず
         サーバが保持する一覧から引く（runner の作業ディレクトリの他のファイルは返さない）"""
@@ -444,7 +444,7 @@ class Agentd:
                 raise RequestError(404, f"この recordingId の停止済みの録画は無い（直近 {MAX_FINISHED_RECORDINGS} 本を超えて消えた・失敗した・不正な値）")
             # 保持の上限で消される前に開く。開いたファイルは削除後も最後まで読める
             video = open(path, "rb")
-        return video, os.fstat(video.fileno()).st_size
+        return recording_id, video, os.fstat(video.fileno()).st_size
 
     def verb_privacy(self, body):
         self.reject_unknown_keys(body, ("slot", "action", "service", "bundleId"))
@@ -492,7 +492,7 @@ class Agentd:
             self.stop_recording(recording_id)
 
     def verbs(self):
-        """許可した動詞 -> 実装。record/download 以外の実装は応答の JSON にする dict を返す"""
+        """許可した動詞 -> 実装。record/download は send_file に渡す組を、ほかの実装は応答の JSON にする dict を返す"""
         return {
             "relaunch": self.verb_relaunch,
             "push": self.verb_push,
@@ -594,8 +594,9 @@ def make_handler(agentd):
             agentd.audit({"verb": verb, "status": 200, "detail": result})
             self.respond(200, {"ok": True, **result})
 
-        def send_file(self, video, size):
-            """verb_record_download が開いた動画を mp4 として返して閉じ、監査ログに ID とサイズだけを残す"""
+        def send_file(self, recording_id, video, size):
+            """verb_record_download が開いた動画を mp4 として返して閉じる。監査ログには recordingId・サイズ・
+            送れたバイト数だけを書き、動画の中身は書かない"""
             with video:
                 self.send_response(200)
                 self.send_header("Content-Type", "video/mp4")
@@ -612,7 +613,7 @@ def make_handler(agentd):
                 except (BrokenPipeError, ConnectionResetError):
                     # ヘッダーを送った後なので 500 は返せない。クライアントは Content-Length に足りないことで失敗を知る
                     pass
-            agentd.audit({"verb": "record/download", "status": 200, "detail": {"bytes": size, "sent": size - remaining}})
+            agentd.audit({"verb": "record/download", "status": 200, "detail": {"recordingId": recording_id, "bytes": size, "sent": size - remaining}})
 
         def read_body(self):
             # chunked は実装しない。本文があるのに読まずに既定値で動詞を実行すると、

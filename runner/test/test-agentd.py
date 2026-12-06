@@ -285,13 +285,24 @@ class AgentdTestCase(unittest.TestCase):
         self.assertEqual(status, 200)
 
     def test_record_download_is_audited_without_video_bytes(self):
-        recording_id, _ = self.recorded_and_stopped()
+        recording_id, stopped = self.recorded_and_stopped()
         self.download({"recordingId": recording_id})
-        with open(os.path.join(self.work_dir, "agentd-audit.log"), encoding="utf-8") as f:
-            entries = [json.loads(line) for line in f if line.strip()]
-        downloads = [entry for entry in entries if entry.get("verb") == "record/download" and entry.get("status") == 200]
-        self.assertTrue(downloads)
-        self.assertNotIn("fake video", json.dumps(downloads[-1]))
+        # 監査ログは応答を送り終えた後に書かれるため、この recordingId の行が現れるまで待つ
+        deadline = time.monotonic() + 5
+        while True:
+            with open(os.path.join(self.work_dir, "agentd-audit.log"), encoding="utf-8") as f:
+                entries = [
+                    entry for entry in (json.loads(line) for line in f if line.strip())
+                    if entry.get("verb") == "record/download" and isinstance(entry.get("detail"), dict)
+                    and entry["detail"].get("recordingId") == recording_id
+                ]
+            if entries or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        self.assertEqual(len(entries), 1, entries)
+        self.assertEqual(entries[0]["status"], 200)
+        self.assertEqual(entries[0]["detail"], {"recordingId": recording_id, "bytes": stopped["bytes"], "sent": stopped["bytes"]})
+        self.assertNotIn("fake video", json.dumps(entries[0]))
 
     def test_finished_recordings_beyond_limit_are_deleted(self):
         # 停止済みの録画を際限なく残すと、10 分以内の録画でも本数で runner のディスクを使い切る

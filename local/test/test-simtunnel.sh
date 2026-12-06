@@ -15,6 +15,8 @@ curl_post_log="${test_dir}/curl-post.log"
 open_log="${test_dir}/open.log"
 # このファイルがある間は agentd の record/download がこのファイルの HTTP ステータスとエラーの JSON を返す
 download_status_file="${test_dir}/download-status"
+# このファイルがある間は agentd の record/download が 200 の本文の途中で切れる
+download_cut_flag="${test_dir}/download-cut"
 # gh run list が返す run（runID / status / headBranch / headSha の TSV。--status in_progress の時は runID だけを返す）
 runs_file="${test_dir}/runs.tsv"
 # tailscale status --json の出力
@@ -109,7 +111,12 @@ case "$*" in
       [ "$1" = "-o" ] && out=$2
       shift
     done
-    if [ -f "$DOWNLOAD_STATUS_FILE" ]; then
+    if [ -f "$DOWNLOAD_CUT_FLAG" ]; then
+      # 200 を受けて本文の途中で切れた転送（curl の 18: partial file）
+      printf 'fake' >"$out"
+      printf '200'
+      exit 18
+    elif [ -f "$DOWNLOAD_STATUS_FILE" ]; then
       printf '{"ok": false, "error": "not found"}' >"$out"
       cat "$DOWNLOAD_STATUS_FILE"
     else
@@ -148,6 +155,7 @@ run_simtunnel() {
     CURL_POST_LOG="$curl_post_log" \
     OPEN_LOG="$open_log" \
     DOWNLOAD_STATUS_FILE="$download_status_file" \
+    DOWNLOAD_CUT_FLAG="$download_cut_flag" \
     SIMTUNNEL_REPO="example/repo" \
     "$simtunnel" "$@"
 }
@@ -268,6 +276,15 @@ rm -f "$download_status_file"
 grep -q 'HTTP 404' <<<"$output"
 grep -q 'not found' <<<"$output"
 [ ! -e "${test_dir}/out/missing.mp4" ] && [ ! -e "${test_dir}/out/missing.mp4.partial" ]
+# 200 を受けても転送が途中で切れた時（打ち切り・切断）は失敗し、途中までのファイルを残さない
+: >"$download_cut_flag"
+if output=$(run_simtunnel record-download sample "$recording_id" "${test_dir}/out/cut.mp4" 2>&1); then
+  echo "途中で切れた転送で record-download が成功した" >&2
+  exit 1
+fi
+rm -f "$download_cut_flag"
+grep -q 'curl 終了コード 18 / HTTP 200' <<<"$output"
+[ ! -e "${test_dir}/out/cut.mp4" ] && [ ! -e "${test_dir}/out/cut.mp4.partial" ]
 # record/start が返す形（32 桁の小文字 16 進数）でない ID は agentd に送らない
 : >"$curl_post_log"
 for bad_id in "${recording_id}0" "0123456789ABCDEF0123456789ABCDEF" '../agentd-audit' ''; do

@@ -163,7 +163,7 @@ WDA では届かない領域（起動引数を要する状態の作り込み、�
 
 `record/start` / `record/stop` / `record/download` の引数・応答:
 
-- `POST /v1/record/start`: body は `{"slot": <0 始まりの Simulator 番号。省略時 0>}`。応答 `{"recordingId": "<record/stop に渡す不透明な文字列>", "path": "<runner 上の出力先>", "maxSeconds": 600}`。同じ slot に実行中の録画があれば止めてから開始する（1 slot 1 本）。`recordingId` を受け取れないまま `maxSeconds` を超えると、サーバ側の watchdog が自動停止する
+- `POST /v1/record/start`: body は `{"slot": <0 始まりの Simulator 番号。省略時 0>}`。応答 `{"recordingId": "<record/stop・record/download に渡す 32 桁の小文字 16 進数>", "path": "<runner 上の出力先>", "maxSeconds": 600}`。同じ slot に実行中の録画があれば止めてから開始する（1 slot 1 本）。`recordingId` を受け取れないまま `maxSeconds` を超えると、サーバ側の watchdog が自動停止する
 - `POST /v1/record/stop`: body は `{"recordingId": "<record/start が返した値>"}`。応答 `{"path": "<runner 上の出力先>", "bytes": <ファイルサイズ>}`
 - `POST /v1/record/download`: body は `{"recordingId": "<record/start が返した値>"}`。応答は停止済みの録画の mp4 そのもの（`Content-Type: video/mp4`）。実行中の録画は 409、保持していない ID（直近 5 本より古い・失敗した・agentd が録っていない）は 404、`record/start` が返す形（32 桁の小文字 16 進数）でない値は 400 で、いずれも本文はエラーの JSON。ローカルからは `simtunnel record-download <session> <recordingId> [出力パス]` で保存する（既定の保存先は `./tmp/simtunnel-<session>-record-<recordingId>.mp4`）
 
@@ -628,7 +628,7 @@ simtunnel/
 │   ├── macos-app-session.yml         # workflow_dispatch: macOS 用の薄いラッパー（macos-session.yml を呼ぶ）
 │   ├── macos-app-spike.yml           # workflow_dispatch: macOS アプリ対応の go/no-go スパイク（issue #23 / 検証専用）
 │   ├── mcp-ci.yml                    # pull_request (mcp/** の変更時): simtunnel-mcp の npm ci + 起動 smoke test（Secrets 不要）
-│   └── runner-test.yml               # pull_request (端末の言語の設定の変更時): test-set-simulator-language.sh（Secrets 不要）
+│   └── runner-test.yml               # pull_request (端末の言語の設定・agentd・ローカル CLI の変更時): test-set-simulator-language.sh / test-agentd.py / test-simtunnel.sh（Secrets 不要）
 ├── iOSProject/                       # iOS サンプルアプリ（SwiftUI + SwiftData / deployment target iOS 26.x）
 ├── macOSProject/                     # macOS サンプルアプリ（swiftc ビルドの最小 SwiftUI。操作結果を accessibilityIdentifier に反映）
 ├── runner/                           # GHA 側スクリプト

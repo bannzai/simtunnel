@@ -26,9 +26,10 @@ jobs:
           persist-credentials: false
       - run: bash runner/test/test-set-simulator-language.sh
 
-  # xcrun を偽物に差し替えて agentd を起動するテスト。macOS の runner は要らないため ubuntu で動かす
+  # xcrun を偽物に差し替えて agentd を起動するテスト。agentd が simctl listapps の出力を plutil (macOS にしか無い) で
+  # 読むため macOS で動かす。テストは 20 秒前後で終わり、macOS の runner を長く占有しない
   agentd:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:

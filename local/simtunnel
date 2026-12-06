@@ -698,7 +698,7 @@ cmd_mcp_config() {
 # 検証済みのノードの IP ($1) の agentd から、POST に付けるセッションのトークンを取得して標準出力に出す
 agentd_token() {
   curl -fsS -m 30 "http://${1}:8200/token" \
-    | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])' || {
+    | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["token"])' || {
     echo "agentd からトークンを取得できなかった（セッションの準備状態を確認）" >&2
     return 1
   }
@@ -749,7 +749,9 @@ cmd_record_download() {
   local partial="${out}.partial" http_status curl_status=0
   # 全体の上限時間は置かず、止まった転送だけを打ち切る。DERP relay 経由（実測 約 137KB/s。PROJECT.md「録画の取り出しの実測」）では
   # 録画の長さによって取り出しに数分かかり、固定の上限では正常な転送まで切るため。
-  # 60 秒続けて 1KB/s を下回ったら止まったとみなす
+  # 1KB/s は実測の 100 分の 1 未満で、DERP の遅い時（約 60KB/s）でも正常な転送では下回らない。60 秒は DERP の
+  # 経路の切り替えで数十秒止まっても打ち切らない長さ。接続の 30 秒はトークンの取得 (-m 30) と同じ
+  # (トークンを取得できた直後で、接続に 30 秒かかる時はセッションが止まっている)
   http_status=$(printf 'X-Simtunnel-Token: %s\n' "$token" \
     | curl -sS --connect-timeout 30 --speed-limit 1024 --speed-time 60 -X POST "http://${ip}:8200/v1/record/download" \
         -H 'Content-Type: application/json' -H @- -d "{\"recordingId\": \"${recording_id}\"}" \
