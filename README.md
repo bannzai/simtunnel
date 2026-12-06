@@ -15,7 +15,7 @@ GitHub Actions (workflow_dispatch)
 │   ├─ iOS Simulator
 │   ├─ WebDriverAgent   :8100  tap / swipe / type / screenshot / accessibility tree
 │   ├─ MJPEG stream     :9100  live screen, recordable from the client
-│   ├─ simtunnel-agentd :8200  allow-listed simctl verbs (relaunch / push / privacy / status bar)
+│   ├─ simtunnel-agentd :8200  allow-listed simctl verbs (relaunch / push / privacy / status bar / recording)
 │   └─ tailscale ephemeral node, hostname simtunnel-a1
 └─ job session=b1: same
 ```
@@ -126,6 +126,14 @@ Things WebDriverAgent cannot do go through the agentd allow list. `simtunnel age
 simtunnel agentd <session> relaunch '{"slot": 0, "args": ["-UITEST", "1"]}'
 simtunnel agentd <session> push '{"payload": {"aps": {"alert": "hello"}}}'
 simtunnel agentd <session> status_bar '{"time": "09:41", "batteryLevel": 100}'
+```
+
+The MJPEG stream stalls while the screen is being swiped. To capture scrolling, record on the runner and download the mp4:
+
+```bash
+simtunnel agentd <session> record/start '{"slot": 0}'     # note the recordingId in the response
+simtunnel agentd <session> record/stop '{"recordingId": "<recordingId>"}'
+simtunnel record-download <session> <recordingId> out.mp4
 ```
 
 ### MCP server

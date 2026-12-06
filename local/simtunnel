@@ -747,7 +747,7 @@ cmd_record_download() {
 
   mkdir -p "$(dirname "$out")"
   local partial="${out}.partial" http_status curl_status=0
-  # 全体の上限時間は置かず、止まった転送だけを打ち切る。DERP relay 経由（実測 約 60KB/s）では
+  # 全体の上限時間は置かず、止まった転送だけを打ち切る。DERP relay 経由（実測 約 137KB/s。PROJECT.md「録画の取り出しの実測」）では
   # 録画の長さによって取り出しに数分かかり、固定の上限では正常な転送まで切るため。
   # 60 秒続けて 1KB/s を下回ったら止まったとみなす
   http_status=$(printf 'X-Simtunnel-Token: %s\n' "$token" \

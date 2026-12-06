@@ -45,7 +45,7 @@ MAX_FINISHED_RECORDINGS = 5
 # record/start が返す recordingId の形（uuid4().hex）。record/stop・record/download はこの形以外を ID の照合の前に拒否する
 RECORDING_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 # record/download の応答を送る単位。10 分の録画をメモリに丸ごと載せないための読み出しの大きさで、
-# DERP relay の帯域（実測 約 60KB/s）に対して 1 回の書き込みが数秒で終わる大きさにしている
+# DERP relay の帯域（実測 60〜140KB/s。PROJECT.md「録画の取り出しの実測」）に対して 1 回の書き込みが数秒で終わる大きさにしている
 RECORD_DOWNLOAD_CHUNK_BYTES = 256 * 1024
 # 録画が実際に始まった（= simctl が SIGINT を受け付ける状態になった）ことを確認するまでの上限。
 # Popen 直後は simctl がまだハンドラを張っておらず SIGINT を取りこぼす（実測 2026-08-17）ため、

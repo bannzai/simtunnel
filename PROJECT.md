@@ -157,18 +157,19 @@ WDA では届かない領域（起動引数を要する状態の作り込み、�
 | --- | --- | --- |
 | `POST /v1/relaunch` | `terminate` + `launch`（起動引数付き） | アプリ起動前に効かせる設定を要する状態の作り込み |
 | `POST /v1/push` | `push`（payload は JSON スキーマ検証） | 通知の合成・通知タップ検証 |
-| `POST /v1/record/start` / `/v1/record/stop` | `io recordVideo` | 必要区間だけの runner 側録画 |
+| `POST /v1/record/start` / `/v1/record/stop` / `/v1/record/download` | `io recordVideo` | 必要区間だけの runner 側録画と、その mp4 の取り出し |
 | `POST /v1/privacy` | `privacy grant/revoke/reset`（service は列挙型） | 権限拒否・許可状態の作り込み |
 | `POST /v1/status_bar` | `status_bar override/clear` | スクリーンショットの整形 |
 
-`record/start` / `record/stop` の引数・応答:
+`record/start` / `record/stop` / `record/download` の引数・応答:
 
 - `POST /v1/record/start`: body は `{"slot": <0 始まりの Simulator 番号。省略時 0>}`。応答 `{"recordingId": "<record/stop に渡す不透明な文字列>", "path": "<runner 上の出力先>", "maxSeconds": 600}`。同じ slot に実行中の録画があれば止めてから開始する（1 slot 1 本）。`recordingId` を受け取れないまま `maxSeconds` を超えると、サーバ側の watchdog が自動停止する
-- `POST /v1/record/stop`: body は `{"recordingId": "<record/start が返した値>"}`。応答 `{"path": "<runner 上の出力先>", "bytes": <ファイルサイズ>}`。runner 上の動画そのものは返さない（「録画ファイルを転送するエンドポイントは持たない」参照）
+- `POST /v1/record/stop`: body は `{"recordingId": "<record/start が返した値>"}`。応答 `{"path": "<runner 上の出力先>", "bytes": <ファイルサイズ>}`
+- `POST /v1/record/download`: body は `{"recordingId": "<record/start が返した値>"}`。応答は停止済みの録画の mp4 そのもの（`Content-Type: video/mp4`）。実行中の録画は 409、保持していない ID（直近 5 本より古い・失敗した・agentd が録っていない）は 404、`record/start` が返す形（32 桁の小文字 16 進数）でない値は 400 で、いずれも本文はエラーの JSON。ローカルからは `simtunnel record-download <session> <recordingId> [出力パス]` で保存する（既定の保存先は `./tmp/simtunnel-<session>-record-<recordingId>.mp4`）
 
 `GET /status` は `{"ok": true, "slots": <台数>, "verbs": [<許可した動詞>], "run_id": "<GITHUB_RUN_ID>"}` を返す。`run_id` はローカルの CLI が接続先のノードをこの run のものか照合するために使う（「MCP の登録」の接続先の検証）。run id は public repo では誰でも見られる値で、秘匿情報ではない。
 
-**主体は増えず、能力だけが増える**: `:8200` に到達できるのは、既に `:8100` の無認証 WDA でシミュレータを完全操作できる tailnet 内の自分のデバイスだけ。新しく到達できる相手は生まれないため、「機能追加でこの前提を崩さないための判断基準」の範囲内に収まる。
+**主体は増えず、能力だけが増える**: `:8200` に到達できるのは、既に `:8100` の無認証 WDA でシミュレータを完全操作できる tailnet 内の自分のデバイスだけ。新しく到達できる相手は生まれないため、「機能追加でこの前提を崩さないための判断基準」の範囲内に収まる。`record/download` で増える能力は「runner のファイルを読む」ことだが、読めるのはこの agentd が録って止めた録画だけに限る（下の「録画の取り出しは agentd が保持する録画の ID でだけ引く」）。録った画面は WDA の `/screenshot` や MJPEG で同じ相手が既に見られるもので、見える情報も増えない。
 
 安全側の設計（実装は `runner/agentd.py`、検証は `runner/test/test-agentd.py`）:
 
@@ -180,8 +181,10 @@ WDA では届かない領域（起動引数を要する状態の作り込み、�
 - `simctl spawn` / `openurl` / `keychain` / `addmedia` など、**シミュレータ内での任意実行やホストのファイル参照につながる動詞は追加しない**
 - 呼び出しの監査ログは runner ローカル（`$RUNNER_TEMP/agentd-audit.log`）にだけ記録する。HTTP サーバの既定のアクセスログも stderr ではなくこのファイルへ流し、public repo の run ログ・ステップサマリに値を出さない
 - **ブラウザからの要求（CSRF）を受けない**。tailnet メンバーが開いた Web ページは、そのメンバーのブラウザから `:8200` に到達できてしまうため、POST には `Content-Type: application/json`（無い・違えば 415）と、セッションごとのトークンの `X-Simtunnel-Token` ヘッダー（無い・違えば 401）を必須にし、`Origin` ヘッダー付きの POST と `GET /token` は 403 で拒否する（CLI と MCP クライアントは `Origin` を送らない）。トークンは agentd が起動時に作ってメモリにだけ持ち、`GET /token` で渡す。クロスオリジンのページは CORS に応じない応答を読めず、DNS rebinding で同一オリジンになったページは Host 名で弾く（`GET /token` は Host が IP・`localhost`・`simtunnel-<session>`（とその `*.ts.net` の FQDN）の時だけ応じる）。トークンは run ログ・ステップサマリにも監査ログにも書かない。これは「到達できないこと」を前提にした上での CSRF 対策で、認証で公開エンドポイントにする方向（「機能追加でこの前提を崩さないための判断基準」）とは別物
-- **録画ファイルを転送するエンドポイントは持たない**。`record/stop` は runner 上のパスとサイズを返すだけにする。DERP relay 経由（実測 約 60KB/s）では動画の取り出しが現実的な時間で終わらず、ローカル側の録画は `simtunnel record` で足りるため
-- **runner 側の録画は 1 slot につき 1 本・最長 10 分・停止済みの保持は直近 5 本**。`record/start` は同じ slot の実行中の録画を止めてから始め、止め忘れた録画もサーバ側の watchdog が打ち切る。応答が届かず `recordingId` を受け取れなかったクライアントは録画を止められず、放っておくとジョブが終わるまで書き続けて runner のディスクを圧迫するため。停止済みの録画も 5 本を超えた分は古いものから動画とログを消す（1 本 10 分の上限だけでは、録画を繰り返すと本数の累積で runner のディスクを使い切る。転送エンドポイントを持たない以上、残す意味があるのは同じセッション中に確認できる直近の数本だけ）
+- **録画の取り出しは agentd が保持する録画の ID でだけ引く**。`record/download` はクライアントからファイルパスを受けず、`recordingId` を `record/start` が返す形（`uuid4().hex`）に照らしてから、agentd が停止済みとして保持している一覧から動画のパスを引く。同じ作業ディレクトリにある監査ログ・push の payload・agentd が録っていない同名のファイルは返さない。一覧から消える（保持の上限）前に開いたファイルは、消えた後も最後まで送る
+  - 当初は「DERP relay 経由（実測 約 60KB/s）では取り出しが現実的な時間で終わらず、ローカル側の `simtunnel record` で足りる」として転送エンドポイントを持たなかった。ローカル側の録画は MJPEG のため、WDA の swipe で画面を動かしている間にストリームが止まり、17 秒の指定で 14.0 秒・5 フレームしか届かなかった（2026-12-05、bannzai/poppo の iPhone 17 / iOS 27.2 のセッション。issue #91）。スクロール中や慣性で動いている間の映像は runner 側の録画でしか撮れないため、取り出しを足した。実測は下の「録画の取り出しの実測」
+  - セッションの終了時に録画を workflow の artifact に上げる方法は採らない。public リポジトリの artifact はリポジトリを読める人なら誰でも取得でき、tailnet の外にシミュレータの画面を出すことになるため（「リポジトリ公開に耐える安全性」の「公開エンドポイントゼロ」）
+- **runner 側の録画は 1 slot につき 1 本・最長 10 分・停止済みの保持は直近 5 本**。`record/start` は同じ slot の実行中の録画を止めてから始め、止め忘れた録画もサーバ側の watchdog が打ち切る。応答が届かず `recordingId` を受け取れなかったクライアントは録画を止められず、放っておくとジョブが終わるまで書き続けて runner のディスクを圧迫するため。停止済みの録画も 5 本を超えた分は古いものから動画とログを消す（1 本 10 分の上限だけでは、録画を繰り返すと本数の累積で runner のディスクを使い切る。録画は止めた直後に `record/download` で取り出す使い方を想定しており、残す意味があるのは直近の数本だけ）
 
 ハマりどころ:
 
@@ -198,7 +201,23 @@ simtunnel agentd <session> relaunch '{"slot": 0, "args": ["-UITEST", "1"]}'
 simtunnel agentd <session> push '{"payload": {"aps": {"alert": "夜のふりかえりの時間です"}}}'
 simtunnel agentd <session> privacy '{"action": "revoke", "service": "photos"}'
 simtunnel agentd <session> status_bar '{"time": "09:41", "batteryLevel": 100}'
+simtunnel agentd <session> record/start '{"slot": 0}'          # 応答の recordingId を控える
+simtunnel agentd <session> record/stop '{"recordingId": "<recordingId>"}'
+simtunnel record-download <session> <recordingId>              # ./tmp/simtunnel-<session>-record-<recordingId>.mp4 に保存
 ```
+
+`record/download` は、caller workflow が固定する simtunnel の SHA がこの動詞を足した版より前だと agentd に無い（404）。使う時は caller の `uses:` の SHA を上げる。
+
+録画の取り出しの実測（2026-12-06、このリポジトリのサンプルアプリ・iPhone 17 系・macos-26 runner、DERP relay 経由。issue #91）:
+
+| 録った内容 | 動画の長さ（ffprobe） | サイズ | 録画 1 秒あたり | 取り出しの所要時間 | 転送速度 |
+|---|---|---|---|---|---|
+| 静止した画面（空の一覧）で 6 回 swipe | 47.7 秒 | 332KB | 約 7KB | 5 秒 | — |
+| 25 行の一覧を 6 回 swipe（スクロール・慣性・バウンス） | 23.7 秒 | 9.3MB | 約 390KB | 68 秒 | 約 137KB/s |
+
+- 動画の長さは、`record/start` の応答から `record/stop` の応答までの手元の時間（静止 55 秒・スクロール 30 秒）より短い。差は、手元で時間を測り始める前に録画が始まっていることと、`record/stop` の応答が録画の終了処理と DERP の往復を含むことによる。スクロールの録画は 1 秒あたり 33 フレームで、2 フレーム/秒で切り出した 47 枚のうち 37 枚が互いに異なり、スクロールの途中の位置が写っていた（MJPEG の `simtunnel record` で止まっていた区間が撮れている）
+- h264 の動画は画面が動いている間だけ大きくなる。1 分のスクロールは約 23MB・取り出しに約 3 分の見積もりになる。`simtunnel record-download` は全体の上限時間を置かず、止まった転送だけを打ち切る
+
 
 Tailscale ACL で宛先ポートを列挙している場合は、`8200` を許可対象に追加する（許可していないと tailnet 内からも到達できない）。
 
@@ -634,7 +653,7 @@ simtunnel/
 │   ├── bridge.sh                     # socat: tailscale IF → 指定ポート（直接到達可能ならスキップ）
 │   └── keepalive.sh                  # duration_minutes までジョブを維持（WDA 死活監視付き）
 ├── local/
-│   └── simtunnel                     # ローカル CLI: up / down / list / status / screenshot / record / preview / wait / mcp-config / agentd
+│   └── simtunnel                     # ローカル CLI: up / down / list / status / screenshot / record / preview / wait / mcp-config / agentd / record-download
 └── mcp/                              # simtunnel-mcp（index.mjs。SIMTUNNEL_WDA_URL で接続先指定）
     └── test/smoke.sh                 # 起動と MCP initialize 応答の smoke test（mcp-ci.yml が実行）
 ```
