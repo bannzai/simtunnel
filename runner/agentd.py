@@ -42,7 +42,7 @@ RECORD_STOP_SIGNALS = (
 # 取り出す使い方を想定しており、残す意味があるのは直近の数本だけで、それ以上は 10 分 × 録画本数で
 # ディスクを食い潰す方が問題になる（1 本の上限は MAX_RECORDING_SECONDS、総量はこの本数で抑える）
 MAX_FINISHED_RECORDINGS = 5
-# record/start が返す recordingId の形（uuid4().hex）。record/download はこの形以外を ID の照合の前に拒否する
+# record/start が返す recordingId の形（uuid4().hex）。record/stop・record/download はこの形以外を ID の照合の前に拒否する
 RECORDING_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 # record/download の応答を送る単位。10 分の録画をメモリに丸ごと載せないための読み出しの大きさで、
 # DERP relay の帯域（実測 約 60KB/s）に対して 1 回の書き込みが数秒で終わる大きさにしている
@@ -204,6 +204,14 @@ class Agentd:
         unknown = sorted(set(body) - set(allowed_keys))
         if unknown:
             raise RequestError(400, f"未知のキー: {unknown}")
+
+    @staticmethod
+    def recording_id(body):
+        """body の recordingId を返す。record/start が返す形でなければ RequestError(400) を送出する"""
+        recording_id = body.get("recordingId")
+        if not isinstance(recording_id, str) or not RECORDING_ID_PATTERN.fullmatch(recording_id):
+            raise RequestError(400, "recordingId が不正（record/start が返した値を渡す）")
+        return recording_id
 
     @staticmethod
     def launch_args(body):
@@ -413,10 +421,7 @@ class Agentd:
 
     def verb_record_stop(self, body):
         self.reject_unknown_keys(body, ("recordingId",))
-        recording_id = body.get("recordingId")
-        if not isinstance(recording_id, str):
-            raise RequestError(400, "recordingId が不正（record/start が返した値を渡す）")
-        stopped = self.stop_recording(recording_id)
+        stopped = self.stop_recording(self.recording_id(body))
         if stopped is None:
             raise RequestError(400, "この recordingId の録画は実行中ではない（停止済み・上限時間で自動停止・不正な値）")
         path, size, error = stopped
@@ -430,9 +435,7 @@ class Agentd:
         返すのは finished_recordings にある録画だけで、ファイルパスはクライアントの値から組み立てず
         サーバが保持する一覧から引く（runner の作業ディレクトリの他のファイルは返さない）"""
         self.reject_unknown_keys(body, ("recordingId",))
-        recording_id = body.get("recordingId")
-        if not isinstance(recording_id, str) or not RECORDING_ID_PATTERN.fullmatch(recording_id):
-            raise RequestError(400, "recordingId が不正（record/start が返した値を渡す）")
+        recording_id = self.recording_id(body)
         with self.recordings_lock:
             if recording_id in self.recordings:
                 raise RequestError(409, "この録画は実行中（record/stop で止めてから取り出す）")
