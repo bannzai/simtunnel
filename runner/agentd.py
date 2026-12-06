@@ -7,6 +7,7 @@
 
 クライアントから受けるのは動詞 + スキーマ検証済みの引数のみで、コマンド文字列・ファイルパス・
 スクリプト本文は一切受けない。対象 Simulator はサーバ側が slot から解決し、UDID は受けない。
+クライアントへ返すファイルは、このプロセスが録って停止済みの録画だけで、録画の ID で引く。
 """
 import hmac
 import ipaddress
@@ -37,10 +38,15 @@ MAX_RECORDING_SECONDS = 600
 RECORD_STOP_SIGNALS = (
     (signal.SIGINT, 3), (signal.SIGINT, 5), (signal.SIGINT, 10), (signal.SIGINT, 15), (signal.SIGKILL, 5),
 )
-# 停止済みの録画を runner 上に残す本数。録画を転送するエンドポイントは持たないため、残す意味があるのは
-# 同じセッション中に runner へ入って確認できる直近の数本だけで、それ以上は 10 分 × 録画本数で
+# 停止済みの録画を runner 上に残す本数（= record/download で取り出せる本数）。録画は止めた直後に
+# 取り出す使い方を想定しており、残す意味があるのは直近の数本だけで、それ以上は 10 分 × 録画本数で
 # ディスクを食い潰す方が問題になる（1 本の上限は MAX_RECORDING_SECONDS、総量はこの本数で抑える）
 MAX_FINISHED_RECORDINGS = 5
+# record/start が返す recordingId の形（uuid4().hex）。record/stop・record/download はこの形以外を ID の照合の前に拒否する
+RECORDING_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
+# record/download の応答を送る単位。10 分の録画をメモリに丸ごと載せないための読み出しの大きさで、
+# DERP relay の帯域（実測 60〜140KB/s。PROJECT.md「録画の取り出しの実測」）に対して 1 回の書き込みが数秒で終わる大きさにしている
+RECORD_DOWNLOAD_CHUNK_BYTES = 256 * 1024
 # 録画が実際に始まった（= simctl が SIGINT を受け付ける状態になった）ことを確認するまでの上限。
 # Popen 直後は simctl がまだハンドラを張っておらず SIGINT を取りこぼす（実測 2026-08-17）ため、
 # simctl が下記の行を出すまで待ってから start の応答を返す。
@@ -134,8 +140,12 @@ class Agentd:
         self.token = secrets.token_urlsafe(32)
         # recordingId -> 実行中の録画。watchdog スレッドからも触るためロックで守る
         self.recordings = {}
-        # 停止済みの録画の (動画パス, ログパス) を古い順に持ち、MAX_FINISHED_RECORDINGS を超えた分を消す
+        # 停止済みの録画の (recordingId, 動画パス, ログパス) を古い順に持ち、MAX_FINISHED_RECORDINGS を超えた分を消す。
+        # record/download が返してよいファイルはこの一覧にあるものだけ
         self.finished_recordings = []
+        # recordings から外して停止処理 (finish_recording) の最中にある recordingId。停止は SIGINT の段階的な
+        # 送信で数十秒かかることがあり、その間の record/download に「無い (404)」ではなく「実行中 (409)」を返すため
+        self.stopping_recordings = set()
         self.recordings_lock = threading.Lock()
         # slot ごとの録画の停止・開始を直列化する（ThreadingHTTPServer はリクエストを並行処理するため、
         # 停止待ちの最中に start が割り込むと simctl が Host recording is already in progress で失敗する）。
@@ -197,6 +207,14 @@ class Agentd:
         unknown = sorted(set(body) - set(allowed_keys))
         if unknown:
             raise RequestError(400, f"未知のキー: {unknown}")
+
+    @staticmethod
+    def recording_id(body):
+        """body の recordingId を返す。record/start が返す形でなければ RequestError(400) を送出する"""
+        recording_id = body.get("recordingId")
+        if not isinstance(recording_id, str) or not RECORDING_ID_PATTERN.fullmatch(recording_id):
+            raise RequestError(400, "recordingId が不正（record/start が返した値を渡す）")
+        return recording_id
 
     @staticmethod
     def launch_args(body):
@@ -296,12 +314,19 @@ class Agentd:
             # ロック待ちの間に別のスレッドが停止し終えている場合がある
             with self.recordings_lock:
                 recording = self.recordings.pop(recording_id, None)
+                if recording is not None:
+                    self.stopping_recordings.add(recording_id)
             if recording is None:
                 return None
-            return self.finish_recording(recording)
+            try:
+                return self.finish_recording(recording_id, recording)
+            finally:
+                with self.recordings_lock:
+                    self.stopping_recordings.discard(recording_id)
 
-    def finish_recording(self, recording):
-        """停止対象から外した録画を実際に終了させ、(出力パス, バイト数, エラー内容) を返す"""
+    def finish_recording(self, recording_id, recording):
+        """停止対象から外した録画を実際に終了させ、(出力パス, バイト数, エラー内容) を返す。
+        成功した録画は recording_id で record/download から取り出せるよう保持する"""
         recording["watchdog"].cancel()
         process = recording["process"]
         stopped_by = self.terminate_recording(process)
@@ -313,20 +338,20 @@ class Agentd:
         else:
             error = None
         if error is None:
-            self.retain_finished_recording(recording["path"], recording["log_path"])
+            self.retain_finished_recording(recording_id, recording["path"], recording["log_path"])
         else:
             # 失敗した録画を保持枠に数えると、start の失敗の繰り返しだけで有効な録画が押し出される。
             # 失敗の調査はエラーメッセージに載せた情報（終了コード・ログ末尾）で足りるため、実体は消す
             self.remove_recording_files(recording["path"], recording["log_path"])
         return recording["path"], size, error
 
-    def retain_finished_recording(self, path, log_path):
+    def retain_finished_recording(self, recording_id, path, log_path):
         """成功した録画を保持リストに加え、上限を超えた古い録画を runner から消す"""
         with self.recordings_lock:
-            self.finished_recordings.append((path, log_path))
+            self.finished_recordings.append((recording_id, path, log_path))
             expired = self.finished_recordings[:-MAX_FINISHED_RECORDINGS]
             del self.finished_recordings[:-MAX_FINISHED_RECORDINGS]
-        for expired_path, expired_log_path in expired:
+        for _, expired_path, expired_log_path in expired:
             self.remove_recording_files(expired_path, expired_log_path)
 
     @staticmethod
@@ -405,18 +430,30 @@ class Agentd:
 
     def verb_record_stop(self, body):
         self.reject_unknown_keys(body, ("recordingId",))
-        recording_id = body.get("recordingId")
-        if not isinstance(recording_id, str):
-            raise RequestError(400, "recordingId が不正（record/start が返した値を渡す）")
-        stopped = self.stop_recording(recording_id)
+        stopped = self.stop_recording(self.recording_id(body))
         if stopped is None:
             raise RequestError(400, "この recordingId の録画は実行中ではない（停止済み・上限時間で自動停止・不正な値）")
         path, size, error = stopped
         if error:
             raise RequestError(500, error)
-        # 動画は runner ローカルに残す。DERP 経由の帯域では取り出しに現実的な時間がかからないため、
-        # 転送用のエンドポイントは持たない（参照: PROJECT.md「simtunnel-agentd」）
         return {"path": path, "bytes": size}
+
+    def verb_record_download(self, body):
+        """停止済みの録画を (recordingId, 読み出し用に開いた動画のファイル, バイト数) で返す。ファイルを閉じるのは呼び出し側。
+
+        返すのは finished_recordings にある録画だけで、ファイルパスはクライアントの値から組み立てず
+        サーバが保持する一覧から引く（runner の作業ディレクトリの他のファイルは返さない）"""
+        self.reject_unknown_keys(body, ("recordingId",))
+        recording_id = self.recording_id(body)
+        with self.recordings_lock:
+            if recording_id in self.recordings or recording_id in self.stopping_recordings:
+                raise RequestError(409, "この録画は実行中か停止処理中（record/stop の応答を受けてから取り出す）")
+            path = next((path for finished_id, path, _ in self.finished_recordings if finished_id == recording_id), None)
+            if path is None:
+                raise RequestError(404, f"この recordingId の停止済みの録画は無い（直近 {MAX_FINISHED_RECORDINGS} 本を超えて消えた・失敗した・不正な値）")
+            # 保持の上限で消される前に開く。開いたファイルは削除後も最後まで読める
+            video = open(path, "rb")
+        return recording_id, video, os.fstat(video.fileno()).st_size
 
     def verb_privacy(self, body):
         self.reject_unknown_keys(body, ("slot", "action", "service", "bundleId"))
@@ -464,11 +501,13 @@ class Agentd:
             self.stop_recording(recording_id)
 
     def verbs(self):
+        """許可した動詞 -> 実装。record/download は send_file に渡す組を、ほかの実装は応答の JSON にする dict を返す"""
         return {
             "relaunch": self.verb_relaunch,
             "push": self.verb_push,
             "record/start": self.verb_record_start,
             "record/stop": self.verb_record_stop,
+            "record/download": self.verb_record_download,
             "privacy": self.verb_privacy,
             "status_bar": self.verb_status_bar,
         }
@@ -550,6 +589,9 @@ def make_handler(agentd):
                 if handler is None:
                     raise RequestError(404, "許可されていない動詞")
                 result = handler(self.read_body())
+                if verb == "record/download":
+                    self.send_file(*result)
+                    return
             except RequestError as error:
                 agentd.audit({"verb": verb, "status": error.status, "detail": error.message})
                 self.respond(error.status, {"error": error.message})
@@ -560,6 +602,31 @@ def make_handler(agentd):
                 return
             agentd.audit({"verb": verb, "status": 200, "detail": result})
             self.respond(200, {"ok": True, **result})
+
+        def send_file(self, recording_id, video, size):
+            """verb_record_download が開いた動画を mp4 として返して閉じる。監査ログには recordingId・サイズ・
+            送れたバイト数だけを書き、動画の中身は書かない"""
+            with video:
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Length", str(size))
+                self.end_headers()
+                remaining = size
+                try:
+                    while remaining > 0:
+                        chunk = video.read(min(RECORD_DOWNLOAD_CHUNK_BYTES, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+                except OSError as error:
+                    # ヘッダーを送った後なので 500 の応答は返せない (本文に混ざると Content-Length を満たして壊れた
+                    # 動画が成功に見えうる)。接続を閉じ、クライアントには Content-Length に足りないことで失敗を知らせる
+                    self.close_connection = True
+                    agentd.audit({"verb": "record/download", "status": 500, "detail": {
+                        "recordingId": recording_id, "bytes": size, "sent": size - remaining, "error": repr(error)}})
+                    return
+            agentd.audit({"verb": "record/download", "status": 200, "detail": {"recordingId": recording_id, "bytes": size, "sent": size - remaining}})
 
         def read_body(self):
             # chunked は実装しない。本文があるのに読まずに既定値で動詞を実行すると、

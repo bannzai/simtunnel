@@ -8,6 +8,11 @@ on:
       - "runner/set-simulator-language.sh"
       - "runner/test/test-set-simulator-language.sh"
       - ".github/workflows/runner-test.yml"
+      - "runner/agentd.py"
+      - "runner/start-agentd.sh"
+      - "runner/test/test-agentd.py"
+      - "local/simtunnel"
+      - "local/test/test-simtunnel.sh"
   workflow_dispatch:
 
 permissions: {}
@@ -21,3 +26,22 @@ jobs:
         with:
           persist-credentials: false
       - run: bash runner/test/test-set-simulator-language.sh
+
+  # xcrun を偽物に差し替えて agentd を起動するテスト。agentd が simctl listapps の出力を plutil (macOS にしか無い) で
+  # 読むため macOS で動かす。テストは 20 秒前後で終わり、macOS の runner を長く占有しない
+  agentd:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - run: python3 runner/test/test-agentd.py
+
+  # gh・tailscale・curl を偽物に差し替えて local/simtunnel を動かすテスト
+  simtunnel-cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - run: bash local/test/test-simtunnel.sh

@@ -21,7 +21,7 @@ try:
     status = json.load(sys.stdin)
 except Exception:
     sys.exit(1)
-expected_verbs = sorted(["relaunch", "push", "record/start", "record/stop", "privacy", "status_bar"])
+expected_verbs = sorted(["relaunch", "push", "record/start", "record/stop", "record/download", "privacy", "status_bar"])
 sys.exit(0 if status.get("ok") is True and status.get("verbs") == expected_verbs else 1)
 '
 }
