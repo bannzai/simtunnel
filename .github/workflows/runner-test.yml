@@ -9,6 +9,7 @@ on:
       - "runner/test/test-set-simulator-language.sh"
       - ".github/workflows/runner-test.yml"
       - "runner/agentd.py"
+      - "runner/start-agentd.sh"
       - "runner/test/test-agentd.py"
       - "local/simtunnel"
       - "local/test/test-simtunnel.sh"
