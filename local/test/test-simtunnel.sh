@@ -13,6 +13,8 @@ curl_log="${test_dir}/curl.log"
 session_ready="${test_dir}/session-ready"
 curl_post_log="${test_dir}/curl-post.log"
 open_log="${test_dir}/open.log"
+# このファイルがある間は agentd の record/download がこのファイルの HTTP ステータスとエラーの JSON を返す
+download_status_file="${test_dir}/download-status"
 # gh run list が返す run（runID / status / headBranch / headSha の TSV。--status in_progress の時は runID だけを返す）
 runs_file="${test_dir}/runs.tsv"
 # tailscale status --json の出力
@@ -100,6 +102,21 @@ case "$url" in
 esac
 case "$*" in
   *:8200/token*) printf '{"token": "test-token"}' ;;
+  *:8200/v1/record/download*)
+    { printf '%s\n' "$*"; cat; } >"$CURL_POST_LOG"
+    out=""
+    while [ $# -gt 0 ]; do
+      [ "$1" = "-o" ] && out=$2
+      shift
+    done
+    if [ -f "$DOWNLOAD_STATUS_FILE" ]; then
+      printf '{"ok": false, "error": "not found"}' >"$out"
+      cat "$DOWNLOAD_STATUS_FILE"
+    else
+      printf 'fake mp4' >"$out"
+      printf '200'
+    fi
+    ;;
   *:8200/v1/*)
     # -H @- で渡されたトークンのヘッダーも記録する
     { printf '%s\n' "$*"; cat; } >"$CURL_POST_LOG"
@@ -130,6 +147,7 @@ run_simtunnel() {
     AGENTD_RUN_IDS_FILE="$agentd_run_ids_file" \
     CURL_POST_LOG="$curl_post_log" \
     OPEN_LOG="$open_log" \
+    DOWNLOAD_STATUS_FILE="$download_status_file" \
     SIMTUNNEL_REPO="example/repo" \
     "$simtunnel" "$@"
 }
@@ -229,6 +247,39 @@ grep -q -- '-X POST http://100.64.0.1:8200/v1/relaunch -H Content-Type: applicat
 grep -qx 'X-Simtunnel-Token: test-token' "$curl_post_log"
 if run_simtunnel agentd sample '../status' >/dev/null 2>&1; then
   echo "不正な動詞が受理された" >&2
+  exit 1
+fi
+
+# record-download は録画の ID をトークン付きの POST で送り、受けた mp4 を出力パスに保存する
+recording_id=0123456789abcdef0123456789abcdef
+output=$(run_simtunnel record-download sample "$recording_id" "${test_dir}/out/video.mp4")
+grep -q -- "-X POST http://100.64.0.1:8200/v1/record/download -H Content-Type: application/json -H @- -d {\"recordingId\": \"${recording_id}\"}" "$curl_post_log"
+grep -qx 'X-Simtunnel-Token: test-token' "$curl_post_log"
+[ "$(cat "${test_dir}/out/video.mp4")" = "fake mp4" ]
+[ ! -e "${test_dir}/out/video.mp4.partial" ]
+grep -q "saved: ${test_dir}/out/video.mp4 (8 bytes)" <<<"$output"
+# agentd がエラーを返した時は失敗し、出力パスにも途中のファイルにも何も残さない
+printf '404' >"$download_status_file"
+if output=$(run_simtunnel record-download sample "$recording_id" "${test_dir}/out/missing.mp4" 2>&1); then
+  echo "agentd のエラーで record-download が成功した" >&2
+  exit 1
+fi
+rm -f "$download_status_file"
+grep -q 'HTTP 404' <<<"$output"
+grep -q 'not found' <<<"$output"
+[ ! -e "${test_dir}/out/missing.mp4" ] && [ ! -e "${test_dir}/out/missing.mp4.partial" ]
+# record/start が返す形（32 桁の小文字 16 進数）でない ID は agentd に送らない
+: >"$curl_post_log"
+for bad_id in "${recording_id}0" "0123456789ABCDEF0123456789ABCDEF" '../agentd-audit' ''; do
+  if run_simtunnel record-download sample "$bad_id" >/dev/null 2>&1; then
+    echo "不正な recordingId が受理された: ${bad_id}" >&2
+    exit 1
+  fi
+done
+[ ! -s "$curl_post_log" ]
+# 動画を端末に出さないよう、agentd サブコマンドからの record/download は受けない
+if run_simtunnel agentd sample record/download "{\"recordingId\": \"${recording_id}\"}" >/dev/null 2>&1; then
+  echo "agentd サブコマンドで record/download が受理された" >&2
   exit 1
 fi
 
