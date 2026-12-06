@@ -4,10 +4,12 @@
 simctl は PATH に置いたスタブ xcrun に差し替えるため、Simulator が無くても実行できる。
 実行: python3 runner/test/test-agentd.py
 """
+import ast
 import http.client
 import importlib.util
 import json
 import os
+import re
 import signal
 import stat
 import sys
@@ -151,6 +153,14 @@ class AgentdTestCase(unittest.TestCase):
             sorted(["relaunch", "push", "record/start", "record/stop", "record/download", "privacy", "status_bar"]),
         )
 
+    def test_start_agentd_expects_served_verbs(self):
+        # start-agentd.sh は /status の verbs が一覧と一致した時だけ起動できたと判定するため、食い違うとセッションが開かない
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "start-agentd.sh"), encoding="utf-8") as f:
+            match = re.search(r"expected_verbs = sorted\((\[[^\]]*\])\)", f.read())
+        self.assertIsNotNone(match)
+        with urllib.request.urlopen(self.base_url + "/status", timeout=10) as response:
+            self.assertEqual(json.loads(response.read().decode("utf-8"))["verbs"], sorted(ast.literal_eval(match.group(1))))
+
     def test_relaunch_terminates_then_launches_with_args(self):
         status, body = self.post("/v1/relaunch", {"slot": 1, "args": ["-UITEST", "1"]})
         self.assertEqual(status, 200, body)
@@ -237,6 +247,66 @@ class AgentdTestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(video, expected)
 
+    def open_download(self, recording_id):
+        """record/download を送って応答のヘッダーまで受け、(接続, 応答) を返す。本文の読み出しと接続を閉じるのは呼び出し側"""
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
+        connection.request(
+            "POST", "/v1/record/download", body=json.dumps({"recordingId": recording_id}), headers=self.auth_headers(),
+        )
+        return connection, connection.getresponse()
+
+    def large_stopped_recording(self):
+        """ソケットの送信バッファに収まらない大きさの停止済みの録画を作り、(recordingId, 動画の bytes) を返す"""
+        recording_id, stopped = self.recorded_and_stopped()
+        video = os.urandom(16 * 1024 * 1024)
+        with open(stopped["path"], "wb") as f:
+            f.write(video)
+        return recording_id, video
+
+    def test_record_download_completes_after_recording_is_evicted(self):
+        # 取り出しの途中で保持の上限により一覧から消され runner から削除されても、開いたファイルを最後まで送る
+        recording_id, expected = self.large_stopped_recording()
+        connection, response = self.open_download(recording_id)
+        try:
+            self.assertEqual(response.status, 200)
+            head = response.read(64 * 1024)
+            agentd_module.MAX_FINISHED_RECORDINGS = 1
+            try:
+                self.recorded_and_stopped()
+            finally:
+                agentd_module.MAX_FINISHED_RECORDINGS = ORIGINAL_MAX_FINISHED_RECORDINGS
+            self.assertFalse(os.path.exists(os.path.join(self.work_dir, f"agentd-record-{recording_id}.mp4")))
+            self.assertEqual(head + response.read(), expected)
+        finally:
+            connection.close()
+        status, _, _ = self.download({"recordingId": recording_id})
+        self.assertEqual(status, 404)
+
+    def test_record_download_audits_bytes_sent_when_client_disconnects(self):
+        recording_id, expected = self.large_stopped_recording()
+        connection, response = self.open_download(recording_id)
+        response.read(64 * 1024)
+        response.close()
+        connection.close()
+        deadline = time.monotonic() + 10
+        while True:
+            entries = self.download_audit_entries(recording_id)
+            if entries or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        self.assertEqual(len(entries), 1, entries)
+        self.assertEqual(entries[0]["detail"]["bytes"], len(expected))
+        self.assertLess(entries[0]["detail"]["sent"], len(expected))
+
+    def download_audit_entries(self, recording_id):
+        """監査ログのうち、この recordingId の record/download の行"""
+        with open(os.path.join(self.work_dir, "agentd-audit.log"), encoding="utf-8") as f:
+            return [
+                entry for entry in (json.loads(line) for line in f if line.strip())
+                if entry.get("verb") == "record/download" and isinstance(entry.get("detail"), dict)
+                and entry["detail"].get("recordingId") == recording_id
+            ]
+
     def test_record_download_requires_token_and_rejects_browsers(self):
         recording_id, _ = self.recorded_and_stopped()
         status, _, _ = self.download({"recordingId": recording_id}, headers={"Content-Type": "application/json"})
@@ -306,12 +376,7 @@ class AgentdTestCase(unittest.TestCase):
         # 監査ログは応答を送り終えた後に書かれるため、この recordingId の行が現れるまで待つ
         deadline = time.monotonic() + 5
         while True:
-            with open(os.path.join(self.work_dir, "agentd-audit.log"), encoding="utf-8") as f:
-                entries = [
-                    entry for entry in (json.loads(line) for line in f if line.strip())
-                    if entry.get("verb") == "record/download" and isinstance(entry.get("detail"), dict)
-                    and entry["detail"].get("recordingId") == recording_id
-                ]
+            entries = self.download_audit_entries(recording_id)
             if entries or time.monotonic() > deadline:
                 break
             time.sleep(0.05)
