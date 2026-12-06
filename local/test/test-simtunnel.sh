@@ -268,13 +268,24 @@ if run_simtunnel agentd sample '../status' >/dev/null 2>&1; then
   exit 1
 fi
 
+# 出力パス ($1) の隣に record-download の一時ファイル (<出力パス>.partial.*) が残っていたら失敗する
+no_partial_files() {
+  local leftover
+  for leftover in "$1".partial*; do
+    if [ -e "$leftover" ]; then
+      echo "一時ファイルが残った: ${leftover}" >&2
+      exit 1
+    fi
+  done
+}
+
 # record-download は録画の ID をトークン付きの POST で送り、受けた mp4 を出力パスに保存する
 recording_id=0123456789abcdef0123456789abcdef
 output=$(run_simtunnel record-download sample "$recording_id" "${test_dir}/out/video.mp4")
 grep -q -- "-X POST http://100.64.0.1:8200/v1/record/download -H Content-Type: application/json -H @- -d {\"recordingId\": \"${recording_id}\"}" "$curl_post_log"
 grep -qx 'X-Simtunnel-Token: test-token' "$curl_post_log"
 [ "$(cat "${test_dir}/out/video.mp4")" = "fake mp4" ]
-[ ! -e "${test_dir}/out/video.mp4.partial" ]
+no_partial_files "${test_dir}/out/video.mp4"
 grep -q "saved: ${test_dir}/out/video.mp4 (8 bytes)" <<<"$output"
 # agentd がエラーを返した時は失敗し、出力パスにも途中のファイルにも何も残さない
 printf '404' >"$download_status_file"
@@ -285,7 +296,8 @@ fi
 rm -f "$download_status_file"
 grep -q 'HTTP 404' <<<"$output"
 grep -q 'not found' <<<"$output"
-[ ! -e "${test_dir}/out/missing.mp4" ] && [ ! -e "${test_dir}/out/missing.mp4.partial" ]
+[ ! -e "${test_dir}/out/missing.mp4" ]
+no_partial_files "${test_dir}/out/missing.mp4"
 # 200 を受けても転送が途中で切れた時（打ち切り・切断）は失敗し、途中までのファイルを残さない
 : >"$download_cut_flag"
 if output=$(run_simtunnel record-download sample "$recording_id" "${test_dir}/out/cut.mp4" 2>&1); then
@@ -299,7 +311,8 @@ if grep -q 'partial video bytes' <<<"$output"; then
   echo "途中で切れた動画の bytes が端末に出た" >&2
   exit 1
 fi
-[ ! -e "${test_dir}/out/cut.mp4" ] && [ ! -e "${test_dir}/out/cut.mp4.partial" ]
+[ ! -e "${test_dir}/out/cut.mp4" ]
+no_partial_files "${test_dir}/out/cut.mp4"
 # 200 以外で本文が空の時も失敗し、HTTP ステータスを出す
 printf '502' >"$download_status_file"
 if output=$(run_simtunnel record-download sample "$recording_id" "${test_dir}/out/empty.mp4" 2>&1); then
@@ -308,7 +321,15 @@ if output=$(run_simtunnel record-download sample "$recording_id" "${test_dir}/ou
 fi
 rm -f "$download_status_file"
 grep -q 'HTTP 502' <<<"$output"
-[ ! -e "${test_dir}/out/empty.mp4" ] && [ ! -e "${test_dir}/out/empty.mp4.partial" ]
+[ ! -e "${test_dir}/out/empty.mp4" ]
+no_partial_files "${test_dir}/out/empty.mp4"
+# 出力パスがディレクトリの時は agentd に送らずに失敗する（mv がディレクトリの中へ移すため）
+: >"$curl_post_log"
+if run_simtunnel record-download sample "$recording_id" "${test_dir}/out" >/dev/null 2>&1; then
+  echo "ディレクトリの出力パスで record-download が成功した" >&2
+  exit 1
+fi
+[ ! -s "$curl_post_log" ]
 # 出力パスを省略すると ./tmp/simtunnel-<session>-record-<recordingId>.mp4 に保存する
 (
   cd "$test_dir"
@@ -337,9 +358,9 @@ class StallingHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-server = http.server.HTTPServer(("127.0.0.1", 0), StallingHandler)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), StallingHandler)
 open(sys.argv[1], "w").write(str(server.server_address[1]))
-server.handle_request()
+server.serve_forever()
 ' "$stall_port_file" &
 stall_server_pid=$!
 for _ in $(seq 50); do
@@ -352,11 +373,27 @@ if output=$(STALL_SERVER_PORT=$(cat "$stall_port_file") run_simtunnel record-dow
   exit 1
 fi
 elapsed=$(($(date +%s) - started_at))
-kill "$stall_server_pid" 2>/dev/null || true
 grep -q 'curl 終了コード 28 ' <<<"$output"
 # --speed-time の 60 秒で打ち切り、全体の上限時間（旧 120 秒）を待たない
 [ "$elapsed" -ge 55 ] && [ "$elapsed" -lt 100 ] || { echo "打ち切りまでの秒数が想定外: ${elapsed}" >&2; exit 1; }
-[ ! -e "${test_dir}/out/stalled.mp4" ] && [ ! -e "${test_dir}/out/stalled.mp4.partial" ]
+[ ! -e "${test_dir}/out/stalled.mp4" ]
+no_partial_files "${test_dir}/out/stalled.mp4"
+# 転送の途中で中断された時 (TERM。端末の Ctrl-C は curl と同時に INT を受ける) も一時ファイルを残さない
+# (バックグラウンドのジョブは INT を無視した状態で始まるため、テストでは TERM で中断する)
+STALL_SERVER_PORT=$(cat "$stall_port_file") run_simtunnel record-download sample "$recording_id" "${test_dir}/out/interrupted.mp4" >/dev/null 2>&1 &
+for _ in $(seq 100); do
+  compgen -G "${test_dir}/out/interrupted.mp4.partial.*" >/dev/null && [ -s "$(compgen -G "${test_dir}/out/interrupted.mp4.partial.*" | head -1)" ] && break
+  sleep 0.1
+done
+pkill -TERM -f "${test_dir}/out/interrupted.mp4"
+# 間のコマンドはどれもフォアグラウンドのため、$! は record-download のジョブのまま
+if wait $!; then
+  echo "中断された record-download が成功した" >&2
+  exit 1
+fi
+kill "$stall_server_pid" 2>/dev/null || true
+[ ! -e "${test_dir}/out/interrupted.mp4" ]
+no_partial_files "${test_dir}/out/interrupted.mp4"
 # record/start が返す形（32 桁の小文字 16 進数）でない ID は agentd に送らない
 : >"$curl_post_log"
 for bad_id in "${recording_id}0" "0123456789ABCDEF0123456789ABCDEF" '../agentd-audit' ''; do

@@ -619,9 +619,13 @@ def make_handler(agentd):
                             break
                         self.wfile.write(chunk)
                         remaining -= len(chunk)
-                except (BrokenPipeError, ConnectionResetError):
-                    # ヘッダーを送った後なので 500 は返せない。クライアントは Content-Length に足りないことで失敗を知る
-                    pass
+                except OSError as error:
+                    # ヘッダーを送った後なので 500 の応答は返せない (本文に混ざると Content-Length を満たして壊れた
+                    # 動画が成功に見えうる)。接続を閉じ、クライアントには Content-Length に足りないことで失敗を知らせる
+                    self.close_connection = True
+                    agentd.audit({"verb": "record/download", "status": 500, "detail": {
+                        "recordingId": recording_id, "bytes": size, "sent": size - remaining, "error": repr(error)}})
+                    return
             agentd.audit({"verb": "record/download", "status": 200, "detail": {"recordingId": recording_id, "bytes": size, "sent": size - remaining}})
 
         def read_body(self):

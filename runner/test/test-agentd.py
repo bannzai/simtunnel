@@ -298,6 +298,58 @@ class AgentdTestCase(unittest.TestCase):
         self.assertEqual(entries[0]["detail"]["bytes"], len(expected))
         self.assertLess(entries[0]["detail"]["sent"], len(expected))
 
+    def test_record_download_closes_connection_when_read_fails_midway(self):
+        # 本文の途中で動画の読み出しが失敗したら、エラーの応答を本文に混ぜずに接続を閉じ、短い本文で失敗を知らせる
+        recording_id, expected = self.large_stopped_recording()
+
+        class FailingVideo:
+            """1 回目の読み出しだけ成功し、2 回目で OSError を送出する動画のファイル"""
+
+            def __init__(self, path):
+                """path の動画を読み出し用に開く"""
+                self.file = open(path, "rb")
+
+            def read(self, size):
+                """先頭からの読み出しは size バイトまで返し、2 回目以降の読み出しでは OSError を送出する"""
+                if self.file.tell() > 0:
+                    raise OSError("disk read failed")
+                return self.file.read(size)
+
+            def fileno(self):
+                """開いた動画のファイル記述子 (agentd がサイズを os.fstat で取る)"""
+                return self.file.fileno()
+
+            def __enter__(self):
+                """with の対象として自分を返す"""
+                return self
+
+            def __exit__(self, *exc):
+                """開いた動画を閉じる"""
+                self.file.close()
+
+        # agentd は監査ログの書き込みにも open を使うため、録画の読み出しだけを差し替える
+        agentd_module.open = lambda path, *args, **kwargs: (
+            FailingVideo(path) if str(path).endswith(".mp4") else open(path, *args, **kwargs)
+        )
+        try:
+            connection, response = self.open_download(recording_id)
+            try:
+                self.assertEqual(response.status, 200)
+                with self.assertRaises(http.client.IncompleteRead) as raised:
+                    response.read()
+            finally:
+                connection.close()
+        finally:
+            del agentd_module.open
+        self.assertEqual(raised.exception.partial, expected[:agentd_module.RECORD_DOWNLOAD_CHUNK_BYTES])
+        deadline = time.monotonic() + 5
+        while not self.download_audit_entries(recording_id) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        entries = self.download_audit_entries(recording_id)
+        self.assertEqual(len(entries), 1, entries)
+        self.assertEqual(entries[0]["status"], 500)
+        self.assertEqual(entries[0]["detail"]["sent"], agentd_module.RECORD_DOWNLOAD_CHUNK_BYTES)
+
     def download_audit_entries(self, recording_id):
         """監査ログのうち、この recordingId の record/download の行"""
         with open(os.path.join(self.work_dir, "agentd-audit.log"), encoding="utf-8") as f:

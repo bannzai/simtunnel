@@ -739,6 +739,8 @@ cmd_record_download() {
   # agentd の recordingId（uuid4().hex）の形だけを受け付ける。JSON の本文と出力のファイル名に入るため
   [[ "$recording_id" =~ ^[0-9a-f]{32}$ ]] || { echo "recordingId の形式が不正（record/start が返した 32 桁の値を渡す）: ${recording_id}" >&2; return 1; }
   [ -n "$out" ] || out="./tmp/simtunnel-${session}-record-${recording_id}.mp4"
+  # mv はディレクトリの中へ移すため、保存先と違う場所に動画が残る
+  [ ! -d "$out" ] || { echo "出力パスがディレクトリ（ファイルのパスを渡す）: ${out}" >&2; return 1; }
   ensure_session_ip_prerequisites || return 1
   local ip token
   ip=$(session_ip "$session")
@@ -746,7 +748,16 @@ cmd_record_download() {
   token=$(agentd_token "$ip") || return 1
 
   mkdir -p "$(dirname "$out")"
-  local partial="${out}.partial" http_status curl_status=0
+  local http_status curl_status=0 size
+  # 一時ファイルは出力先と同じディレクトリに mktemp で排他的に作る (固定名だと、ほかのユーザーが置いた symlink を
+  # curl が追って別のファイルを上書きしうる)。中断 (Ctrl-C 等) で関数の後始末を通らずに終わっても残さないよう、
+  # 関数の外でも読めるグローバル変数に入れて EXIT・INT・TERM の trap で消す
+  record_download_partial=$(mktemp "${out}.partial.XXXXXX") || return 1
+  trap 'rm -f "$record_download_partial"' EXIT
+  # シグナルの trap から exit すると EXIT の trap が一時ファイルを消す
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  local partial=$record_download_partial
   # 全体の上限時間は置かず、止まった転送だけを打ち切る。DERP relay 経由（実測 約 137KB/s。PROJECT.md「録画の取り出しの実測」）では
   # 録画の長さによって取り出しに数分かかり、固定の上限では正常な転送まで切るため。
   # 1KB/s は実測の 100 分の 1 未満で、DERP の遅い時（約 60KB/s）でも正常な転送では下回らない。60 秒は DERP の
@@ -766,8 +777,12 @@ cmd_record_download() {
     rm -f "$partial"
     return 1
   fi
-  mv "$partial" "$out"
-  echo "saved: ${out} ($(wc -c <"$out" | tr -d ' ') bytes)"
+  # mktemp が 0600 で作るため、ほかの保存物 (screenshot 等) と同じく umask の権限に戻す
+  chmod "$(printf '%o' $((0666 & ~$(umask))))" "$partial" && mv "$partial" "$out" && size=$(wc -c <"$out") || {
+    echo "録画を ${out} に保存できなかった" >&2
+    return 1
+  }
+  echo "saved: ${out} ($(tr -d ' ' <<<"$size") bytes)"
 }
 
 # serve-sim の preview UI をブラウザで開く。
