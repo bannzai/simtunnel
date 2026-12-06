@@ -147,7 +147,8 @@ class AgentdTestCase(unittest.TestCase):
         self.assertEqual(body["slots"], len(SLOT_UDIDS))
         self.assertEqual(body["run_id"], "123456789")
         self.assertEqual(
-            body["verbs"], sorted(["relaunch", "push", "record/start", "record/stop", "privacy", "status_bar"])
+            body["verbs"],
+            sorted(["relaunch", "push", "record/start", "record/stop", "record/download", "privacy", "status_bar"]),
         )
 
     def test_relaunch_terminates_then_launches_with_args(self):
@@ -193,6 +194,104 @@ class AgentdTestCase(unittest.TestCase):
         status, body = self.post("/v1/record/stop", {"recordingId": recording_id})
         self.assertEqual(status, 200, body)
         self.assertGreater(body["bytes"], 0)
+
+    def download(self, body, headers=None):
+        """POST /v1/record/download を送り、(HTTP ステータス, Content-Type, 応答の本文の bytes) を返す"""
+        request = urllib.request.Request(
+            self.base_url + "/v1/record/download",
+            data=json.dumps(body).encode("utf-8"),
+            headers=self.auth_headers() if headers is None else headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, response.headers.get("Content-Type"), response.read()
+        except urllib.error.HTTPError as error:
+            with error:
+                return error.code, error.headers.get("Content-Type"), error.read()
+
+    def recorded_and_stopped(self):
+        """録画を開始して止め、record/stop の応答と recordingId を返す"""
+        _, started = self.post("/v1/record/start", {})
+        status, stopped = self.post("/v1/record/stop", {"recordingId": started["recordingId"]})
+        self.assertEqual(status, 200, stopped)
+        return started["recordingId"], stopped
+
+    def test_record_download_returns_stopped_recording(self):
+        recording_id, stopped = self.recorded_and_stopped()
+        with open(stopped["path"], "rb") as f:
+            expected = f.read()
+        status, content_type, video = self.download({"recordingId": recording_id})
+        self.assertEqual(status, 200, video)
+        self.assertEqual(content_type, "video/mp4")
+        self.assertEqual(video, expected)
+        self.assertEqual(len(video), stopped["bytes"])
+
+    def test_record_download_larger_than_one_chunk(self):
+        # 1 回の読み出しに収まらない録画も、欠けずに最後まで返す
+        recording_id, stopped = self.recorded_and_stopped()
+        expected = os.urandom(agentd_module.RECORD_DOWNLOAD_CHUNK_BYTES * 2 + 7)
+        with open(stopped["path"], "wb") as f:
+            f.write(expected)
+        status, _, video = self.download({"recordingId": recording_id})
+        self.assertEqual(status, 200)
+        self.assertEqual(video, expected)
+
+    def test_record_download_requires_token_and_rejects_browsers(self):
+        recording_id, _ = self.recorded_and_stopped()
+        status, _, _ = self.download({"recordingId": recording_id}, headers={"Content-Type": "application/json"})
+        self.assertEqual(status, 401)
+        status, _, _ = self.download({"recordingId": recording_id}, headers={**self.auth_headers(), "Origin": "http://evil.example"})
+        self.assertEqual(status, 403)
+
+    def test_record_download_rejects_running_recording(self):
+        _, started = self.post("/v1/record/start", {})
+        try:
+            status, _, body = self.download({"recordingId": started["recordingId"]})
+            self.assertEqual(status, 409, body)
+        finally:
+            self.post("/v1/record/stop", {"recordingId": started["recordingId"]})
+
+    def test_record_download_rejects_ids_other_than_retained_recordings(self):
+        # runner の作業ディレクトリのファイルは、録画の ID で保持中のものしか返さない
+        with open(os.path.join(self.work_dir, "agentd-record-" + "0" * 32 + ".mp4"), "wb") as f:
+            f.write(b"not recorded by agentd")
+        cases = [
+            ({"recordingId": "0" * 32}, 404),  # 形は正しいが agentd が録っていないファイル
+            ({"recordingId": "../agentd-audit"}, 400),
+            ({"recordingId": "agentd-audit.log"}, 400),
+            ({"recordingId": "A" * 32}, 400),  # uuid4().hex は小文字のみ
+            ({"recordingId": "0" * 32 + "\n"}, 400),
+            ({"recordingId": 1}, 400),
+            ({}, 400),
+            ({"recordingId": "0" * 32, "path": "/etc/hosts"}, 400),
+        ]
+        for body, expected_status in cases:
+            with self.subTest(body=body):
+                status, content_type, response = self.download(body)
+                self.assertEqual(status, expected_status, response)
+                self.assertTrue(content_type.startswith("application/json"), content_type)
+
+    def test_record_download_rejects_recording_beyond_retention(self):
+        agentd_module.MAX_FINISHED_RECORDINGS = 1
+        try:
+            evicted_id, _ = self.recorded_and_stopped()
+            retained_id, _ = self.recorded_and_stopped()
+        finally:
+            agentd_module.MAX_FINISHED_RECORDINGS = ORIGINAL_MAX_FINISHED_RECORDINGS
+        status, _, _ = self.download({"recordingId": evicted_id})
+        self.assertEqual(status, 404)
+        status, _, _ = self.download({"recordingId": retained_id})
+        self.assertEqual(status, 200)
+
+    def test_record_download_is_audited_without_video_bytes(self):
+        recording_id, _ = self.recorded_and_stopped()
+        self.download({"recordingId": recording_id})
+        with open(os.path.join(self.work_dir, "agentd-audit.log"), encoding="utf-8") as f:
+            entries = [json.loads(line) for line in f if line.strip()]
+        downloads = [entry for entry in entries if entry.get("verb") == "record/download" and entry.get("status") == 200]
+        self.assertTrue(downloads)
+        self.assertNotIn("fake video", json.dumps(downloads[-1]))
 
     def test_finished_recordings_beyond_limit_are_deleted(self):
         # 停止済みの録画を際限なく残すと、10 分以内の録画でも本数で runner のディスクを使い切る

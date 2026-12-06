@@ -11,6 +11,7 @@
 #   simtunnel preview <session> [--slot 1]   # ブラウザで preview UI（見る + 操作）を開く
 #   simtunnel mcp-config <session> [ディレクトリ] [--name mobile] [--slot 1]   # ディレクトリ直下の .mcp.json に simtunnel MCP 設定を書き込む
 #   simtunnel agentd <session> <verb> ['<JSON 本文>']   # agentd (:8200) の動詞を呼ぶ（例: agentd dev relaunch '{"args": ["-UITEST"]}'）
+#   simtunnel record-download <session> <recordingId> [出力パス]   # agentd の record/stop で止めた runner 側の録画 (mp4) を保存する
 #
 # MJPEG は実質 1 クライアント占有のため、record 中は screenshot / preview と併用できない。
 # 録画からフレームを切り出す: ffmpeg -f mjpeg -i <出力.mjpeg> -fps_mode passthrough ./tmp/frame-%04d.jpg
@@ -32,7 +33,7 @@ WORKFLOW="${SIMTUNNEL_WORKFLOW:-simulator-session.yml}"
 WAIT_MINUTES="${SIMTUNNEL_WAIT_MINUTES:-20}"
 
 usage() {
-  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 # 待機の回数の算術式に入るため正の整数に絞る（先頭 0 は bash が 8 進数と解釈するため不可）。
@@ -694,6 +695,15 @@ cmd_mcp_config() {
   echo "wrote: ${file} (server=${name}, SIMTUNNEL_WDA_URL=${wda_url})"
 }
 
+# 検証済みのノードの IP ($1) の agentd から、POST に付けるセッションのトークンを取得して標準出力に出す
+agentd_token() {
+  curl -fsS -m 30 "http://${1}:8200/token" \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])' || {
+    echo "agentd からトークンを取得できなかった（セッションの準備状態を確認）" >&2
+    return 1
+  }
+}
+
 # agentd (:8200) の動詞を呼ぶ。agentd は X-Simtunnel-Token の無い POST を拒否するため、
 # 呼ぶたびに GET /token でセッションのトークンを取り直して付ける（ローカルに保存しないので、
 # 同名セッションを作り直した後に古いトークンを送ることがない）。
@@ -704,15 +714,13 @@ cmd_agentd() {
   local verb=$1 body=${2:-"{}"}
   # URL のパスに入るため、agentd の動詞の形（relaunch / record/start 等）だけを受け付ける
   [[ "$verb" =~ ^[a-z_]+(/[a-z_]+)?$ ]] || { echo "動詞の形式が不正: ${verb}" >&2; return 1; }
+  # record/download の応答は動画の bytes で、この関数は応答を端末に出すため
+  [ "$verb" != "record/download" ] || { echo "録画の取り出しは simtunnel record-download <session> <recordingId> を使って" >&2; return 1; }
   ensure_session_ip_prerequisites || return 1
   local ip token
   ip=$(session_ip "$session")
   [ -n "$ip" ] || { report_session_unverified "$session"; return 1; }
-  token=$(curl -fsS -m 30 "http://${ip}:8200/token" \
-    | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])') || {
-    echo "agentd からトークンを取得できなかった（セッションの準備状態を確認）" >&2
-    return 1
-  }
+  token=$(agentd_token "$ip") || return 1
   # record/start は録画の開始まで最大 20 秒、simctl は 1 回 60 秒まで待つため、DERP 経由の遅延を含めて 120 秒
   local status=0
   printf 'X-Simtunnel-Token: %s\n' "$token" \
@@ -720,6 +728,44 @@ cmd_agentd() {
         -H 'Content-Type: application/json' -H @- -d "$body" || status=$?
   echo
   return "$status"
+}
+
+# agentd の record/start・record/stop で録って止めた runner 側の録画 (mp4) を、record/download で取り出して保存する。
+# 途中で切れたファイルを保存済みとして残さないよう、一時ファイルに受けてから出力パスへ移す
+cmd_record_download() {
+  local session=$1; shift
+  [ $# -ge 1 ] || { echo "recordingId を指定して: simtunnel record-download <session> <recordingId> [出力パス]" >&2; return 1; }
+  local recording_id=$1 out=${2:-}
+  # agentd の recordingId（uuid4().hex）の形だけを受け付ける。JSON の本文と出力のファイル名に入るため
+  [[ "$recording_id" =~ ^[0-9a-f]{32}$ ]] || { echo "recordingId の形式が不正（record/start が返した 32 桁の値を渡す）: ${recording_id}" >&2; return 1; }
+  [ -n "$out" ] || out="./tmp/simtunnel-${session}-record-${recording_id}.mp4"
+  ensure_session_ip_prerequisites || return 1
+  local ip token
+  ip=$(session_ip "$session")
+  [ -n "$ip" ] || { report_session_unverified "$session"; return 1; }
+  token=$(agentd_token "$ip") || return 1
+
+  mkdir -p "$(dirname "$out")"
+  local partial="${out}.partial" http_status curl_status=0
+  # 全体の上限時間は置かず、止まった転送だけを打ち切る。DERP relay 経由（実測 約 60KB/s）では
+  # 録画の長さによって取り出しに数分かかり、固定の上限では正常な転送まで切るため。
+  # 60 秒続けて 1KB/s を下回ったら止まったとみなす
+  http_status=$(printf 'X-Simtunnel-Token: %s\n' "$token" \
+    | curl -sS --connect-timeout 30 --speed-limit 1024 --speed-time 60 -X POST "http://${ip}:8200/v1/record/download" \
+        -H 'Content-Type: application/json' -H @- -d "{\"recordingId\": \"${recording_id}\"}" \
+        -o "$partial" -w '%{http_code}') || curl_status=$?
+  if [ "$curl_status" -ne 0 ] || [ "$http_status" != "200" ]; then
+    echo "録画を取り出せなかった（curl 終了コード ${curl_status} / HTTP ${http_status:-なし}）" >&2
+    # 200 以外の応答の本文は agentd のエラーの JSON
+    if [ "$http_status" != "200" ] && [ -s "$partial" ]; then
+      cat "$partial" >&2
+      echo >&2
+    fi
+    rm -f "$partial"
+    return 1
+  fi
+  mv "$partial" "$out"
+  echo "saved: ${out} ($(wc -c <"$out" | tr -d ' ') bytes)"
 }
 
 # serve-sim の preview UI をブラウザで開く。
@@ -787,7 +833,7 @@ main() {
 
   local cmd=${1:-}
   case "$cmd" in
-    up|down|status|screenshot|record|wait|preview|agentd)
+    up|down|status|screenshot|record|wait|preview|agentd|record-download)
       [ $# -ge 2 ] || {
         echo "session 名を指定して: simtunnel ${cmd} <session>" >&2
         usage >&2
@@ -795,7 +841,7 @@ main() {
       }
       shift
       validate_session_name "$1" || exit 1
-      "cmd_${cmd}" "$@"
+      "cmd_${cmd//-/_}" "$@"
       ;;
     mcp-config)
       [ $# -ge 2 ] || {
