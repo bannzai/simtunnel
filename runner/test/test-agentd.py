@@ -252,6 +252,22 @@ class AgentdTestCase(unittest.TestCase):
         finally:
             self.post("/v1/record/stop", {"recordingId": started["recordingId"]})
 
+    def test_record_download_rejects_recording_being_stopped(self):
+        # 停止処理の最中（SIGINT を無視して SIGKILL まで進む間）は、失われた録画 (404) ではなく実行中 (409) として返す
+        os.environ["XCRUN_RECORD_IGNORE_SIGINT"] = "1"
+        agentd_module.RECORD_STOP_SIGNALS = ((signal.SIGINT, 2), (signal.SIGKILL, 2))
+        try:
+            _, started = self.post("/v1/record/start", {})
+            stopper = threading.Thread(target=self.post, args=("/v1/record/stop", {"recordingId": started["recordingId"]}))
+            stopper.start()
+            time.sleep(0.5)  # stop が停止処理に入ってから取り出しを投げる
+            status, _, body = self.download({"recordingId": started["recordingId"]})
+            stopper.join(timeout=15)
+        finally:
+            agentd_module.RECORD_STOP_SIGNALS = ORIGINAL_STOP_SIGNALS
+            os.environ.pop("XCRUN_RECORD_IGNORE_SIGINT", None)
+        self.assertEqual(status, 409, body)
+
     def test_record_download_rejects_ids_other_than_retained_recordings(self):
         # runner の作業ディレクトリのファイルは、録画の ID で保持中のものしか返さない
         with open(os.path.join(self.work_dir, "agentd-record-" + "0" * 32 + ".mp4"), "wb") as f:

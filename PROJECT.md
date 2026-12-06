@@ -165,7 +165,7 @@ WDA では届かない領域（起動引数を要する状態の作り込み、�
 
 - `POST /v1/record/start`: body は `{"slot": <0 始まりの Simulator 番号。省略時 0>}`。応答 `{"recordingId": "<record/stop・record/download に渡す 32 桁の小文字 16 進数>", "path": "<runner 上の出力先>", "maxSeconds": 600}`。同じ slot に実行中の録画があれば止めてから開始する（1 slot 1 本）。`recordingId` を受け取れないまま `maxSeconds` を超えると、サーバ側の watchdog が自動停止する
 - `POST /v1/record/stop`: body は `{"recordingId": "<record/start が返した値>"}`。応答 `{"path": "<runner 上の出力先>", "bytes": <ファイルサイズ>}`
-- `POST /v1/record/download`: body は `{"recordingId": "<record/start が返した値>"}`。応答は停止済みの録画の mp4 そのもの（`Content-Type: video/mp4`）。実行中の録画は 409、保持していない ID（直近 5 本より古い・失敗した・agentd が録っていない）は 404、`record/start` が返す形（32 桁の小文字 16 進数）でない値は 400 で、いずれも本文はエラーの JSON。ローカルからは `simtunnel record-download <session> <recordingId> [出力パス]` で保存する（既定の保存先は `./tmp/simtunnel-<session>-record-<recordingId>.mp4`）
+- `POST /v1/record/download`: body は `{"recordingId": "<record/start が返した値>"}`。応答は停止済みの録画の mp4 そのもの（`Content-Type: video/mp4`）。実行中・停止処理中の録画は 409、保持していない ID（直近 5 本より古い・失敗した・agentd が録っていない）は 404、`record/start` が返す形（32 桁の小文字 16 進数）でない値は 400 で、いずれも本文はエラーの JSON。ローカルからは `simtunnel record-download <session> <recordingId> [出力パス]` で保存する（既定の保存先は `./tmp/simtunnel-<session>-record-<recordingId>.mp4`）
 
 `GET /status` は `{"ok": true, "slots": <台数>, "verbs": [<許可した動詞>], "run_id": "<GITHUB_RUN_ID>"}` を返す。`run_id` はローカルの CLI が接続先のノードをこの run のものか照合するために使う（「MCP の登録」の接続先の検証）。run id は public repo では誰でも見られる値で、秘匿情報ではない。
 

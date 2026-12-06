@@ -143,6 +143,9 @@ class Agentd:
         # 停止済みの録画の (recordingId, 動画パス, ログパス) を古い順に持ち、MAX_FINISHED_RECORDINGS を超えた分を消す。
         # record/download が返してよいファイルはこの一覧にあるものだけ
         self.finished_recordings = []
+        # recordings から外して停止処理 (finish_recording) の最中にある recordingId。停止は SIGINT の段階的な
+        # 送信で数十秒かかることがあり、その間の record/download に「無い (404)」ではなく「実行中 (409)」を返すため
+        self.stopping_recordings = set()
         self.recordings_lock = threading.Lock()
         # slot ごとの録画の停止・開始を直列化する（ThreadingHTTPServer はリクエストを並行処理するため、
         # 停止待ちの最中に start が割り込むと simctl が Host recording is already in progress で失敗する）。
@@ -311,9 +314,15 @@ class Agentd:
             # ロック待ちの間に別のスレッドが停止し終えている場合がある
             with self.recordings_lock:
                 recording = self.recordings.pop(recording_id, None)
+                if recording is not None:
+                    self.stopping_recordings.add(recording_id)
             if recording is None:
                 return None
-            return self.finish_recording(recording_id, recording)
+            try:
+                return self.finish_recording(recording_id, recording)
+            finally:
+                with self.recordings_lock:
+                    self.stopping_recordings.discard(recording_id)
 
     def finish_recording(self, recording_id, recording):
         """停止対象から外した録画を実際に終了させ、(出力パス, バイト数, エラー内容) を返す。
@@ -437,8 +446,8 @@ class Agentd:
         self.reject_unknown_keys(body, ("recordingId",))
         recording_id = self.recording_id(body)
         with self.recordings_lock:
-            if recording_id in self.recordings:
-                raise RequestError(409, "この録画は実行中（record/stop で止めてから取り出す）")
+            if recording_id in self.recordings or recording_id in self.stopping_recordings:
+                raise RequestError(409, "この録画は実行中か停止処理中（record/stop の応答を受けてから取り出す）")
             path = next((path for finished_id, path, _ in self.finished_recordings if finished_id == recording_id), None)
             if path is None:
                 raise RequestError(404, f"この recordingId の停止済みの録画は無い（直近 {MAX_FINISHED_RECORDINGS} 本を超えて消えた・失敗した・不正な値）")

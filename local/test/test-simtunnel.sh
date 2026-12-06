@@ -28,6 +28,7 @@ agentd_run_ids_file="${test_dir}/agentd-run-ids"
 gh_failure_flag="${test_dir}/gh-fails"
 tailscale_failure_flag="${test_dir}/tailscale-fails"
 real_git=$(command -v git)
+real_curl=$(command -v curl)
 mkdir -p "$bin_dir"
 : >"$gh_log"
 
@@ -105,6 +106,14 @@ esac
 case "$*" in
   *:8200/token*) printf '{"token": "test-token"}' ;;
   *:8200/v1/record/download*)
+    if [ -n "${STALL_SERVER_PORT:-}" ]; then
+      # 本物の curl を、本文の途中で送信を止めるローカルの HTTP サーバへ向ける（打ち切りの引数を本物で確かめる）
+      args=()
+      for arg in "$@"; do
+        args+=("${arg//100.64.0.1:8200/127.0.0.1:${STALL_SERVER_PORT}}")
+      done
+      exec "$REAL_CURL" "${args[@]}"
+    fi
     { printf '%s\n' "$*"; cat; } >"$CURL_POST_LOG"
     out=""
     while [ $# -gt 0 ]; do
@@ -113,7 +122,7 @@ case "$*" in
     done
     if [ -f "$DOWNLOAD_CUT_FLAG" ]; then
       # 200 を受けて本文の途中で切れた転送（curl の 18: partial file）
-      printf 'fake' >"$out"
+      printf 'partial video bytes' >"$out"
       printf '200'
       exit 18
     elif [ -f "$DOWNLOAD_STATUS_FILE" ]; then
@@ -156,6 +165,7 @@ run_simtunnel() {
     OPEN_LOG="$open_log" \
     DOWNLOAD_STATUS_FILE="$download_status_file" \
     DOWNLOAD_CUT_FLAG="$download_cut_flag" \
+    REAL_CURL="$real_curl" \
     SIMTUNNEL_REPO="example/repo" \
     "$simtunnel" "$@"
 }
@@ -284,7 +294,69 @@ if output=$(run_simtunnel record-download sample "$recording_id" "${test_dir}/ou
 fi
 rm -f "$download_cut_flag"
 grep -q 'curl 終了コード 18 / HTTP 200' <<<"$output"
+# 200 の本文は動画なので、途中まで受けた分を端末に出さない
+if grep -q 'partial video bytes' <<<"$output"; then
+  echo "途中で切れた動画の bytes が端末に出た" >&2
+  exit 1
+fi
 [ ! -e "${test_dir}/out/cut.mp4" ] && [ ! -e "${test_dir}/out/cut.mp4.partial" ]
+# 200 以外で本文が空の時も失敗し、HTTP ステータスを出す
+printf '502' >"$download_status_file"
+if output=$(run_simtunnel record-download sample "$recording_id" "${test_dir}/out/empty.mp4" 2>&1); then
+  echo "agentd の 502 で record-download が成功した" >&2
+  exit 1
+fi
+rm -f "$download_status_file"
+grep -q 'HTTP 502' <<<"$output"
+[ ! -e "${test_dir}/out/empty.mp4" ] && [ ! -e "${test_dir}/out/empty.mp4.partial" ]
+# 出力パスを省略すると ./tmp/simtunnel-<session>-record-<recordingId>.mp4 に保存する
+(
+  cd "$test_dir"
+  output=$(run_simtunnel record-download sample "$recording_id")
+  grep -q "saved: ./tmp/simtunnel-sample-record-${recording_id}.mp4 (8 bytes)" <<<"$output"
+  [ "$(cat "./tmp/simtunnel-sample-record-${recording_id}.mp4")" = "fake mp4" ]
+)
+# 本文の途中で送信が止まった転送は、本物の curl が --speed-time の 60 秒で打ち切り、何も残さない（約 60 秒かかる）
+stall_port_file="${test_dir}/stall-port"
+python3 -I -c '
+import http.server, sys, time
+
+class StallingHandler(http.server.BaseHTTPRequestHandler):
+    """200 と Content-Length を返し、本文を少しだけ送って止まる agentd の代わり"""
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        self.send_response(200)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Content-Length", str(1024 * 1024))
+        self.end_headers()
+        self.wfile.write(b"stalled video bytes")
+        self.wfile.flush()
+        time.sleep(120)
+
+    def log_message(self, *args):
+        pass
+
+server = http.server.HTTPServer(("127.0.0.1", 0), StallingHandler)
+open(sys.argv[1], "w").write(str(server.server_address[1]))
+server.handle_request()
+' "$stall_port_file" &
+stall_server_pid=$!
+for _ in $(seq 50); do
+  [ -s "$stall_port_file" ] && break
+  sleep 0.1
+done
+started_at=$(date +%s)
+if output=$(STALL_SERVER_PORT=$(cat "$stall_port_file") run_simtunnel record-download sample "$recording_id" "${test_dir}/out/stalled.mp4" 2>&1); then
+  echo "止まった転送で record-download が成功した" >&2
+  exit 1
+fi
+elapsed=$(($(date +%s) - started_at))
+kill "$stall_server_pid" 2>/dev/null || true
+grep -q 'curl 終了コード 28 ' <<<"$output"
+# --speed-time の 60 秒で打ち切り、全体の上限時間（旧 120 秒）を待たない
+[ "$elapsed" -ge 55 ] && [ "$elapsed" -lt 100 ] || { echo "打ち切りまでの秒数が想定外: ${elapsed}" >&2; exit 1; }
+[ ! -e "${test_dir}/out/stalled.mp4" ] && [ ! -e "${test_dir}/out/stalled.mp4.partial" ]
 # record/start が返す形（32 桁の小文字 16 進数）でない ID は agentd に送らない
 : >"$curl_post_log"
 for bad_id in "${recording_id}0" "0123456789ABCDEF0123456789ABCDEF" '../agentd-audit' ''; do
