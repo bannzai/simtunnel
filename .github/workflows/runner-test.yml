@@ -13,6 +13,10 @@ on:
       - "runner/test/test-agentd.py"
       - "local/simtunnel"
       - "local/test/test-simtunnel.sh"
+      - "runner/normalize-mtime.py"
+      - "runner/test/test-normalize-mtime.sh"
+      - "runner/build-app.sh"
+      - "runner/test/test-build-app.sh"
   workflow_dispatch:
 
 permissions: {}
@@ -36,6 +40,25 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 runner/test/test-agentd.py
+
+  # 一時の git リポジトリでファイルの更新時刻を確かめるテスト
+  normalize-mtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - run: bash runner/test/test-normalize-mtime.sh
+
+  # xcodebuild・xcrun を偽物に差し替えて build-app.sh を動かすテスト。build-app.sh が bundle id を PlistBuddy
+  # (macOS にしか無い) で読むため macOS で動かす。ビルドはせず数秒で終わる
+  build-app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - run: bash runner/test/test-build-app.sh
 
   # gh・tailscale・curl を偽物に差し替えて local/simtunnel を動かすテスト
   simtunnel-cli:

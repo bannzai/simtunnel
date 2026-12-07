@@ -1,0 +1,82 @@
+# session.yml が build_project のビルドで復元するビルドキャッシュを作る reusable workflow。
+# caller はデフォルトブランチへの push で呼ぶ（呼び方は PROJECT.md「アプリのビルドキャッシュ」参照）。
+# Simulator・Tailscale・Secrets を使わず、ビルドと保存だけを行う。
+name: build-cache
+
+on:
+  workflow_call:
+    inputs:
+      # 以下の値は session.yml に渡す値と同じにする（違うとキーが合わず、セッションが復元できない）
+      runner:
+        description: "実行する macOS runner ラベル（macos-26 / xcode-27）"
+        type: string
+        required: false
+        default: macos-26
+      device:
+        description: "ビルドの向け先にする Simulator のデバイス名"
+        type: string
+        required: false
+        default: iPhone 17
+      build_project:
+        description: "ビルドする .xcodeproj / .xcworkspace のパス（caller リポジトリのルート相対）"
+        type: string
+        required: true
+      build_scheme:
+        description: "build_project をビルドする scheme"
+        type: string
+        required: true
+      build_configuration:
+        description: "build_project をビルドする configuration"
+        type: string
+        required: false
+        default: Debug
+      build_extra_args:
+        description: "build_project の xcodebuild に追加で渡す引数（空白区切り。各引数に空白は含められない）"
+        type: string
+        required: false
+        default: ""
+
+jobs:
+  build-cache:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      # runner スクリプトと action は caller リポジトリには無いため、この workflow ファイルと同一 repo・同一 commit を取得する
+      - name: simtunnel（runner スクリプト）を checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: simtunnel
+          persist-credentials: false
+
+      - name: ビルドキャッシュを復元
+        id: build-cache
+        uses: ./simtunnel/actions/build-cache-restore
+        with:
+          path: app-dd
+          key-prefix: app-dd-${{ inputs.build_scheme }}-${{ inputs.build_configuration }}
+
+      - name: アプリをビルド
+        timeout-minutes: 30
+        env:
+          BUILD_ONLY: "1"
+          BUILD_DEVICE: ${{ inputs.device }}
+          BUILD_PROJECT: ${{ inputs.build_project }}
+          BUILD_SCHEME: ${{ inputs.build_scheme }}
+          BUILD_CONFIGURATION: ${{ inputs.build_configuration }}
+          BUILD_EXTRA_ARGS: ${{ inputs.build_extra_args }}
+        run: ./simtunnel/runner/build-app.sh
+
+      - name: ビルドキャッシュを保存
+        uses: ./simtunnel/actions/build-cache-save
+        with:
+          path: app-dd
+          key: ${{ steps.build-cache.outputs.key }}
+          cache-hit: ${{ steps.build-cache.outputs.cache-hit }}

@@ -114,4 +114,38 @@ build
 EOF
 assert_xcodebuild_args "${TEST_ROOT}/expected-with-extra-args"
 
+# 引数の理由を標準エラーに出してテストを失敗で終える
+fail() {
+  echo "test-build-app: FAIL: $1" >&2
+  exit 1
+}
+
+# install / launch は渡した Simulator に行う
+grep -q '^simctl install simulator-1 ' "${LOG_DIR}/xcrun-calls" || fail "install を呼んでいない"
+grep -q '^simctl launch simulator-1 com.example.App' "${LOG_DIR}/xcrun-calls" || fail "launch を呼んでいない"
+
+# BUILD_ONLY=1: Simulator の UDID が無くても、名前の Simulator 向けにビルドだけを行い、install / launch しない
+run_build SIMULATOR_UDID= BUILD_ONLY=1 BUILD_DEVICE="iPhone 17"
+cat >"${TEST_ROOT}/expected-build-only" <<EOF
+-project
+${WORKSPACE}/App.xcodeproj
+-scheme
+App
+-destination
+platform=iOS Simulator,name=iPhone 17
+-derivedDataPath
+${WORKSPACE}/app-dd
+-configuration
+Debug
+build
+EOF
+assert_xcodebuild_args "${TEST_ROOT}/expected-build-only"
+[ ! -e "${LOG_DIR}/xcrun-calls" ] || fail "BUILD_ONLY=1 で simctl を呼んだ"
+
+# 向け先を決められない時は、ビルドを始めずに失敗する
+if run_build SIMULATOR_UDID= BUILD_ONLY=1 2>/dev/null; then fail "BUILD_DEVICE 無しの BUILD_ONLY=1 が成功した"; fi
+[ ! -e "${LOG_DIR}/xcodebuild-args" ] || fail "BUILD_DEVICE 無しでビルドを始めた"
+if run_build SIMULATOR_UDID= 2>/dev/null; then fail "SIMULATOR_UDID 無しのビルドが成功した"; fi
+[ ! -e "${LOG_DIR}/xcodebuild-args" ] || fail "SIMULATOR_UDID 無しでビルドを始めた"
+
 echo "test-build-app: PASS"
