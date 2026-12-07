@@ -92,9 +92,9 @@ jobs:
           key: app-dd-iOSProject-Debug-${{ steps.key.outputs.xcode }}-${{ github.sha }}
       - run: python3 runner/normalize-mtime.py "$GITHUB_WORKSPACE"
       - run: defaults read com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges || echo unset
+      - run: ./runner/boot-simulator.sh "iPhone 17"
       - env:
           BUILD_ONLY: "1"
-          BUILD_DEVICE: iPhone 17
           BUILD_PROJECT: iOSProject/iOSProject.xcodeproj
           BUILD_SCHEME: iOSProject
         run: ./runner/build-app.sh
@@ -114,9 +114,9 @@ jobs:
           path: app-dd
           key: app-dd-iOSProject-Debug-${{ steps.key.outputs.xcode }}-${{ github.sha }}
       - run: defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES
+      - run: ./runner/boot-simulator.sh "iPhone 17"
       - env:
           BUILD_ONLY: "1"
-          BUILD_DEVICE: iPhone 17
           BUILD_PROJECT: iOSProject/iOSProject.xcodeproj
           BUILD_SCHEME: iOSProject
         run: ./runner/build-app.sh

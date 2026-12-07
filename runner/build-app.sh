@@ -1,16 +1,11 @@
 #!/bin/bash
 # BUILD_PROJECT (.xcodeproj / .xcworkspace) を BUILD_SCHEME でビルドして Simulator に install / launch する。
 # bundle id はビルド成果物の Info.plist から取得するため指定不要。
-# BUILD_ONLY=1 の時は Simulator を使わず、BUILD_DEVICE の名前の Simulator 向けにビルドだけを行う
+# BUILD_ONLY=1 の時はビルドだけを行い、install / launch しない
 # （ビルドキャッシュを作る build-cache.yml 用。参照: PROJECT.md「アプリのビルドキャッシュ」）。
 set -euo pipefail
 
-if [ "${BUILD_ONLY:-}" = "1" ]; then
-  DESTINATION="platform=iOS Simulator,name=${BUILD_DEVICE:?BUILD_DEVICE が未設定}"
-else
-  UDID="${SIMULATOR_UDID:?SIMULATOR_UDID が未設定}"
-  DESTINATION="platform=iOS Simulator,id=${UDID}"
-fi
+UDID="${SIMULATOR_UDID:?SIMULATOR_UDID が未設定}"
 PROJECT="${BUILD_PROJECT:?BUILD_PROJECT が未設定}"
 SCHEME="${BUILD_SCHEME:?BUILD_SCHEME が未設定}"
 CONFIGURATION="${BUILD_CONFIGURATION:-Debug}"
@@ -27,7 +22,7 @@ esac
 BUILD_ARGS=(
   "${CONTAINER[@]}"
   -scheme "$SCHEME"
-  -destination "$DESTINATION"
+  -destination "platform=iOS Simulator,id=${UDID}"
   -derivedDataPath "$DD"
   -configuration "$CONFIGURATION"
 )

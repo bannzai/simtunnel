@@ -1,6 +1,6 @@
 # session.yml が build_project のビルドで復元するビルドキャッシュを作る reusable workflow。
 # caller はデフォルトブランチへの push で呼ぶ（呼び方は PROJECT.md「アプリのビルドキャッシュ」参照）。
-# Simulator・Tailscale・Secrets を使わず、ビルドと保存だけを行う。
+# Tailscale・Secrets を使わず、ビルドと保存だけを行う。
 name: build-cache
 
 on:
@@ -63,11 +63,19 @@ jobs:
           path: app-dd
           key-prefix: app-dd-${{ inputs.build_scheme }}-${{ inputs.build_configuration }}
 
+      # セッションと同じ Simulator を向け先にする（向け先が違うとビルドの設定が変わり、成果物が使われない）。
+      # 起動前の runner では xcodebuild が名前の指定で Simulator を見つけられなかったため、起動して UDID で渡す
+      # （実測: https://github.com/bannzai/simtunnel/actions/runs/47911046831 ）
+      - name: Simulator を起動
+        timeout-minutes: 15
+        env:
+          DEVICE: ${{ inputs.device }}
+        run: ./simtunnel/runner/boot-simulator.sh "$DEVICE"
+
       - name: アプリをビルド
         timeout-minutes: 30
         env:
           BUILD_ONLY: "1"
-          BUILD_DEVICE: ${{ inputs.device }}
           BUILD_PROJECT: ${{ inputs.build_project }}
           BUILD_SCHEME: ${{ inputs.build_scheme }}
           BUILD_CONFIGURATION: ${{ inputs.build_configuration }}
