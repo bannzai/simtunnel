@@ -67,7 +67,61 @@ on:
         default: "true"
 
 jobs:
+  # castle#4228 の実測用 (マージの前に消す)
+  seed:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-cache.yml
+    with:
+      build_project: iOSProject/iOSProject.xcodeproj
+      build_scheme: iOSProject
+  no-defaults:
+    needs: seed
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - id: key
+        run: echo "xcode=$(xcodebuild -version | tr '\n' '_' | tr ' ' '.')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: app-dd
+          key: app-dd-iOSProject-Debug-${{ steps.key.outputs.xcode }}-${{ github.sha }}
+      - run: python3 runner/normalize-mtime.py "$GITHUB_WORKSPACE"
+      - run: defaults read com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges || echo "defaults: 未設定"
+      - env:
+          BUILD_ONLY: "1"
+          BUILD_DEVICE: iPhone 17
+          BUILD_PROJECT: iOSProject/iOSProject.xcodeproj
+          BUILD_SCHEME: iOSProject
+        run: ./runner/build-app.sh
+  no-mtime:
+    needs: seed
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - id: key
+        run: echo "xcode=$(xcodebuild -version | tr '\n' '_' | tr ' ' '.')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: app-dd
+          key: app-dd-iOSProject-Debug-${{ steps.key.outputs.xcode }}-${{ github.sha }}
+      - run: defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES
+      - env:
+          BUILD_ONLY: "1"
+          BUILD_DEVICE: iPhone 17
+          BUILD_PROJECT: iOSProject/iOSProject.xcodeproj
+          BUILD_SCHEME: iOSProject
+        run: ./runner/build-app.sh
   session:
+    needs: seed
     # id-token: write が必要なのは reusable workflow を呼ぶこの job だけのため、job 単位で最小権限にする
     permissions:
       id-token: write # Tailscale の OIDC (workload identity federation) 認証に必要
