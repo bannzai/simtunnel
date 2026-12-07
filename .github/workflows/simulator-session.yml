@@ -91,7 +91,7 @@ jobs:
           path: app-dd
           key: app-dd-iOSProject-Debug-${{ steps.key.outputs.xcode }}-${{ github.sha }}
       - run: python3 runner/normalize-mtime.py "$GITHUB_WORKSPACE"
-      - run: defaults read com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges || echo "defaults: 未設定"
+      - run: defaults read com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges || echo unset
       - env:
           BUILD_ONLY: "1"
           BUILD_DEVICE: iPhone 17
