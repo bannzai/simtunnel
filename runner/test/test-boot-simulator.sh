@@ -33,7 +33,8 @@ JSON
   "simctl list devices --json")
     state=$(cat "${TEST_LOG_DIR}/state" 2>/dev/null || echo Shutdown)
     printf '{"devices":{"r":[{"udid":"new-17","state":"%s"},{"udid":"clone-of-new-17","state":"%s"}]}}\n' "$state" "$state"
-    [ "$state" != "Shutting Down" ] || echo Shutdown >"${TEST_LOG_DIR}/state"
+    # Shutting Down の次の状態は state-after の中身 (無ければ Shutdown)
+    [ "$state" != "Shutting Down" ] || cat "${TEST_LOG_DIR}/state-after" 2>/dev/null >"${TEST_LOG_DIR}/state" || echo Shutdown >"${TEST_LOG_DIR}/state"
     ;;
   "simctl bootstatus "*)
     result=Booted
@@ -60,7 +61,7 @@ fail() {
 
 # boot-simulator.sh を偽の xcrun と空の GITHUB_ENV で動かす。引数は env に渡す変数とスクリプトの引数
 run_boot() {
-  rm -f "${LOG_DIR}/xcrun-calls" "${LOG_DIR}/github-env" "${LOG_DIR}/state"
+  rm -f "${LOG_DIR}/xcrun-calls" "${LOG_DIR}/github-env" "${LOG_DIR}/state" "${LOG_DIR}/state-after"
   : >"${LOG_DIR}/github-env"
   env -u SKIP_BOOT PATH="${BIN_DIR}:$PATH" TEST_LOG_DIR="$LOG_DIR" GITHUB_ENV="${LOG_DIR}/github-env" "$@" >/dev/null
 }
@@ -113,5 +114,11 @@ printf '%s\n' "Shutting Down" "Shutting Down" "Shutting Down" "Booted" >"${LOG_D
 if run_boot "${REPO_ROOT}/runner/boot-simulator.sh" "iPhone 17" 2>/dev/null; then fail "起動できないのに成功した"; fi
 [ "$(grep -c '^simctl bootstatus new-17 -b$' "${LOG_DIR}/xcrun-calls")" = 3 ] || fail "起動を 3 回で止めていない"
 [ ! -s "${LOG_DIR}/github-env" ] || fail "起動できないのに UDID を書き出した"
+
+# 3 回目の起動の後の待ちの間に Booted になった時は、失敗せずに成功する
+printf '%s\n' "Shutting Down" "Shutting Down" "Shutting Down" >"${LOG_DIR}/boot-results"
+echo Booted >"${LOG_DIR}/state-after"
+run_boot "${REPO_ROOT}/runner/boot-simulator.sh" "iPhone 17" || fail "3 回目の後の待ちで Booted になったのに失敗した"
+printf '%s\n' "SIMULATOR_UDID=new-17" "SIMULATOR_UDIDS=new-17" | diff -u - "${LOG_DIR}/github-env" || fail "待ちで Booted になった時の書き出しが想定と違う"
 
 echo "test-boot-simulator: PASS"

@@ -63,7 +63,7 @@ boot_device() {
     echo "boot: $1 is '$(device_state "$1")' after bootstatus" >&2
     # Shutting Down の間は boot できないため、終わるまで待つ。120 秒: 起動 1 回分 (実測 18〜153 秒) と同程度の上限
     for _ in $(seq 1 60); do
-      case "$(device_state "$1")" in Shutdown|Booted) break ;; esac
+      case "$(device_state "$1")" in Booted) return 0 ;; Shutdown) break ;; esac
       sleep 2 # 状態の確かめ (simctl list) は 1 秒未満で返るため、問い合わせを増やしすぎない間隔にした
     done
   done
