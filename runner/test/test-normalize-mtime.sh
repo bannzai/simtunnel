@@ -77,4 +77,12 @@ rm "$TWO/Sources/A.swift"
 normalize "$TWO" || fail "作業ツリーに無いファイルで止まった"
 [ "$(mtime "$TWO/$B_PATH")" = "$B_BEFORE" ] || fail "作業ツリーに無いファイルの後のファイルを揃えていない"
 
+# submodule (index では mode 160000 の行) のディレクトリの時刻は変えない (中のファイルは submodule 側の index が持つ)
+mkdir "$TWO/Vendor"
+touch -t 202501010000 "$TWO/Vendor"
+VENDOR_BEFORE=$(mtime "$TWO/Vendor")
+git -C "$TWO" update-index --add --cacheinfo "160000,$(git -C "$TWO" rev-parse HEAD),Vendor"
+normalize "$TWO" || fail "submodule で止まった"
+[ "$(mtime "$TWO/Vendor")" = "$VENDOR_BEFORE" ] || fail "submodule のディレクトリの時刻を変えた"
+
 echo "test-normalize-mtime: PASS"
