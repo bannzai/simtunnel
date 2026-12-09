@@ -26,7 +26,7 @@ assert_equal() {
 # 引数の文字列を出力する偽の xcodebuild を PATH の先頭に置く
 install_fake_xcodebuild() {
   mkdir -p "$FAKE_BIN"
-  printf '#!/bin/bash\nprintf "%%s" "%s"\n' "$1" >"${FAKE_BIN}/xcodebuild"
+  printf '#!/bin/bash\nprintf "%%b" "%s"\n' "$1" >"${FAKE_BIN}/xcodebuild"
   chmod +x "${FAKE_BIN}/xcodebuild"
 }
 
