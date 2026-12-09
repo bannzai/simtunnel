@@ -20,7 +20,7 @@ runs:
   steps:
     # デフォルトブランチ以外で保存したキャッシュはそのブランチからしか読めず、リポジトリごとの容量（10GB）を
     # 他のブランチが使えない成果物で埋めるため、デフォルトブランチの run でだけ保存する
-    - if: inputs.cache-hit != 'true' # castle#4228 の実測用 (マージの前に戻す)
+    - if: github.ref_name == github.event.repository.default_branch && inputs.cache-hit != 'true'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ inputs.path }}

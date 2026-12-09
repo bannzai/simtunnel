@@ -47,7 +47,4 @@ runs:
     - shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-      run: |
-        python3 "${ACTION_PATH}/../../runner/normalize-mtime.py" "$GITHUB_WORKSPACE"
-        # runner ごとに checkout 先の device・inode が違い、既定では Xcode がそれを入力の変更として扱う
-        defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES
+      run: python3 "${ACTION_PATH}/../../runner/normalize-mtime.py" "$GITHUB_WORKSPACE"
