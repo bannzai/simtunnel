@@ -203,6 +203,27 @@ jobs:
           DEVICE_LOCALE: ${{ inputs.device_locale }}
         run: ./simtunnel/runner/set-simulator-language.sh validate
 
+      # アプリのビルドを Simulator の起動の前に行う。起動の直後は runner 全体が遅くなり、復元した成果物でコンパイルが 0 件でも
+      # ビルドに数分かかる（参照: PROJECT.md「アプリのビルドキャッシュ」）。ビルドの向け先の UDID だけを先に決める
+      - name: ビルドの向け先の Simulator を決める
+        if: inputs.build_project != ''
+        timeout-minutes: 5
+        env:
+          DEVICE: ${{ inputs.device }}
+          SIMULATORS: ${{ inputs.simulators }}
+          SKIP_BOOT: "1"
+        run: ./simtunnel/runner/boot-simulator.sh "$DEVICE" "$SIMULATORS"
+
+      - name: アプリをビルド
+        if: inputs.build_project != ''
+        timeout-minutes: 30
+        env:
+          BUILD_PROJECT: ${{ inputs.build_project }}
+          BUILD_SCHEME: ${{ inputs.build_scheme }}
+          BUILD_CONFIGURATION: ${{ inputs.build_configuration }}
+          BUILD_EXTRA_ARGS: ${{ inputs.build_extra_args }}
+        run: ./simtunnel/runner/build-app.sh
+
       - name: Simulator を起動
         timeout-minutes: 15
         env:
@@ -246,16 +267,13 @@ jobs:
           LAUNCH_ARGS: ${{ inputs.launch_args }}
         run: ./simtunnel/runner/install-artifact-app.sh
 
-      - name: アプリをビルドして install / launch
+      - name: ビルドしたアプリを install / launch
         if: inputs.build_project != ''
-        timeout-minutes: 30
+        timeout-minutes: 15
         env:
-          BUILD_PROJECT: ${{ inputs.build_project }}
-          BUILD_SCHEME: ${{ inputs.build_scheme }}
           BUILD_CONFIGURATION: ${{ inputs.build_configuration }}
-          BUILD_EXTRA_ARGS: ${{ inputs.build_extra_args }}
           LAUNCH_ARGS: ${{ inputs.launch_args }}
-        run: ./simtunnel/runner/build-app.sh
+        run: ./simtunnel/runner/install-built-app.sh
 
       # caller リポジトリに .maestro/flows/simtunnel/setup.yml があれば実行する（存在チェックはスクリプト内。無ければスキップ）。
       # maestro のドライバも WDA も XCUITest runner のため同時併用できない。WDA 起動前に直列で実行する

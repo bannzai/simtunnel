@@ -120,14 +120,42 @@ fail() {
   exit 1
 }
 
-# install / launch は渡した Simulator に行う
-grep -q '^simctl install simulator-1 ' "${LOG_DIR}/xcrun-calls" || fail "install を呼んでいない"
-grep -q '^simctl launch simulator-1 com.example.App' "${LOG_DIR}/xcrun-calls" || fail "launch を呼んでいない"
+# ビルドだけを行い、install / launch しない（Simulator の起動の前に動かすため）
+[ ! -e "${LOG_DIR}/xcrun-calls" ] || fail "build-app.sh が simctl を呼んだ"
 
-# BUILD_ONLY=1: セッションと同じ引数でビルドだけを行い、install / launch しない
-run_build BUILD_ONLY=1
-assert_xcodebuild_args "${TEST_ROOT}/expected-without-extra-args"
-[ ! -e "${LOG_DIR}/xcrun-calls" ] || fail "BUILD_ONLY=1 で simctl を呼んだ"
+# install-built-app.sh を偽の xcrun で動かす。引数は env に渡す変数。simctl の呼び出しを xcrun-calls に記録する
+run_install() {
+  rm -f "${LOG_DIR}/xcrun-calls"
+  env \
+    -u SIMULATOR_UDIDS \
+    PATH="${BIN_DIR}:$PATH" \
+    TEST_LOG_DIR="$LOG_DIR" \
+    GITHUB_WORKSPACE="$WORKSPACE" \
+    SIMULATOR_UDID="simulator-1" \
+    BUILD_CONFIGURATION="Debug" \
+    "$@" \
+    "${REPO_ROOT}/runner/install-built-app.sh" >/dev/null
+}
+
+# install-built-app.sh: build-app.sh がビルドした .app を渡した Simulator に install / launch する
+run_install
+printf '%s\n' \
+  "simctl install simulator-1 ${WORKSPACE}/app-dd/Build/Products/Debug-iphonesimulator/App.app" \
+  "simctl launch simulator-1 com.example.App" >"${TEST_ROOT}/expected-install-one"
+diff -u "${TEST_ROOT}/expected-install-one" "${LOG_DIR}/xcrun-calls" || fail "1 台への install / launch が想定と違う"
+
+# 複数台では SIMULATOR_UDIDS の各台に行い、起動引数を launch に渡す
+run_install SIMULATOR_UDIDS="simulator-1 simulator-2" LAUNCH_ARGS="-UITEST 1"
+printf '%s\n' \
+  "simctl install simulator-1 ${WORKSPACE}/app-dd/Build/Products/Debug-iphonesimulator/App.app" \
+  "simctl launch simulator-1 com.example.App -UITEST 1" \
+  "simctl install simulator-2 ${WORKSPACE}/app-dd/Build/Products/Debug-iphonesimulator/App.app" \
+  "simctl launch simulator-2 com.example.App -UITEST 1" >"${TEST_ROOT}/expected-install-two"
+diff -u "${TEST_ROOT}/expected-install-two" "${LOG_DIR}/xcrun-calls" || fail "複数台への install / launch が想定と違う"
+
+# ビルドしていない configuration の .app は無いため、install せずに失敗する
+if run_install BUILD_CONFIGURATION=Release 2>/dev/null; then fail ".app が無いのに install が成功した"; fi
+[ ! -e "${LOG_DIR}/xcrun-calls" ] || fail ".app が無いのに simctl を呼んだ"
 
 # 向け先の Simulator が無い時は、ビルドを始めずに失敗する
 if run_build SIMULATOR_UDID= 2>/dev/null; then fail "SIMULATOR_UDID 無しのビルドが成功した"; fi

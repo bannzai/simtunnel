@@ -475,6 +475,7 @@ jobs:
 - 保存はデフォルトブランチの run でだけ行う。Actions cache は、ブランチの run から同じブランチとデフォルトブランチのキャッシュだけを読める（ https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching の「Restrictions for accessing a cache」）ため、デフォルトブランチのキャッシュが全ブランチのセッションで使える。ブランチごとに保存すると、他のブランチが読めない成果物でリポジトリごとの容量（10GB）が埋まる
 - キーは `<key-prefix>-<Xcode の版>-<commit>`。同じ commit のキャッシュが無い時は、同じ prefix と Xcode の版の最も新しいキャッシュを復元する
 - `session.yml` は復元を Simulator の起動の前に置く。キーの Xcode の版を求める `xcodebuild -version` は、Simulator の起動の前は 1 秒未満で終わるが、起動の直後は runner 全体が遅くなり 1 分を超える（実測: Xcode 27.1 の runner で、起動の前の WDA のキー用の step は 1 秒未満、起動の後の同じコマンドは 65 秒、続けて実行した 2 回目は 1 秒。 https://github.com/bannzai/simtunnel/actions/runs/48279373044 ）。runner 全体が遅くなる仕組みは未確認
+- `session.yml` と `build-cache.yml` は、アプリのビルドも Simulator の起動の前に行う（`boot-simulator.sh` を `SKIP_BOOT=1` で呼んで向け先の UDID だけを決め、`build-app.sh` でビルドし、起動の後に `install-built-app.sh` で install / launch する）。起動の直後にビルドすると、復元した成果物でコンパイルが 0 件でも xcodebuild に数分かかり、復元の効果がばらつきに埋もれる（実測: bannzai/doquiz で、起動の後のビルドは復元ありで 126〜491 秒、起動の前のビルドは 29〜39 秒。 https://github.com/bannzai/doquiz/issues/178 ）。起動していない Simulator も UDID の指定なら xcodebuild の向け先にでき、復元した成果物も使われる（同 issue。名前の指定では見つけられなかった: https://github.com/bannzai/simtunnel/actions/runs/47911046831 ）。起動直後の遅さは install / launch の step に移る
 - `build_project` で呼ぶ caller: `session.yml` が復元までを行う。保存のために、caller にデフォルトブランチへの push で `build-cache.yml` を呼ぶ workflow を足す。`with:` には `session.yml` に渡すのと同じ `runner`・`device`・`build_project`・`build_scheme`・`build_configuration`・`build_extra_args` を書く（違うとキーかビルドの設定が合わず、成果物が使われない）
 - build job + artifact の caller（Flutter 等）: caller の build job が、checkout の後に `bannzai/simtunnel/actions/build-cache-restore@<sha>`、ビルドの後に `bannzai/simtunnel/actions/build-cache-save@<sha>` を呼ぶ。`path` にはそのビルドの中間成果物の置き場所を書く。保存のために、同じ build job をデフォルトブランチへの push でも動かす
 
@@ -681,12 +682,13 @@ simtunnel/
 ├── iOSProject/                       # iOS サンプルアプリ（SwiftUI + SwiftData / deployment target iOS 26.x）
 ├── macOSProject/                     # macOS サンプルアプリ（swiftc ビルドの最小 SwiftUI。操作結果を accessibilityIdentifier に反映）
 ├── runner/                           # GHA 側スクリプト
-│   ├── boot-simulator.sh             # simctl boot + 起動待ち（複数ランタイム時は最新 iOS を優先）
+│   ├── boot-simulator.sh             # simctl boot + 起動待ち（複数ランタイム時は最新 iOS を優先。SKIP_BOOT=1 は UDID を決めるだけ）
 │   ├── set-simulator-language.sh     # device_language / device_locale の検証と、端末の言語の設定 + Simulator の起動し直し
 │   ├── macos-app-spike.sh            # macOS アプリ対応スパイクの実体（WebDriverAgentMac 単体起動 + 操作の実測）
 │   ├── install-app.sh                # app_zip_url の .app を install / launch（未指定ならスキップ）
 │   ├── install-artifact-app.sh       # app_artifact（caller build job の成果物）の .app を install / launch
-│   ├── build-app.sh                  # build_project / build_scheme を runner 上でビルドして install / launch
+│   ├── build-app.sh                  # build_project / build_scheme を runner 上でビルドする（Simulator の起動前に動かす）
+│   ├── install-built-app.sh          # build-app.sh がビルドした .app を install / launch
 │   ├── normalize-mtime.py            # git が追跡するファイルの更新時刻を内容から決めた時刻に揃える（ビルドキャッシュ用）
 │   ├── build-cache-key.sh            # ビルドキャッシュのキー（prefix + Xcode の版 + commit）を決める
 │   ├── should-save-build-cache.sh    # ビルドキャッシュを保存するか（デフォルトブランチで未保存の時だけ）を決める
@@ -700,7 +702,8 @@ simtunnel/
 │   ├── start-agentd.sh               # agentd.py をバックグラウンド起動して :8200 の応答を待つ
 │   ├── start-run-id-server.sh        # agentd の無い macOS セッションで :8200/status に run_id を返す（接続先の照合用）
 │   ├── test/test-agentd.py           # agentd の許可リスト検証（xcrun をスタブに差し替えて実行）
-│   ├── test/test-build-app.sh        # build-app.sh の xcodebuild の引数と、BUILD_ONLY=1 で install / launch しないことの検証
+│   ├── test/test-build-app.sh        # build-app.sh の xcodebuild の引数と install / launch しないこと、install-built-app.sh の install / launch の検証
+│   ├── test/test-boot-simulator.sh   # boot-simulator.sh の UDID の選び方と、SKIP_BOOT=1 で起動しないことの検証
 │   ├── test/test-normalize-mtime.sh  # normalize-mtime.py が内容の同じファイルを同じ時刻に揃えることの検証
 │   ├── test/test-build-cache-scripts.sh # build-cache-key.sh のキーと should-save-build-cache.sh の判定の検証
 │   ├── test/test-install-app.sh      # install-app.sh が app_zip_url の資格情報をログに出さないことの検証（curl 等をスタブに差し替えて実行）

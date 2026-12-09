@@ -3,6 +3,8 @@
 # (SIMULATOR_UDID = 1 台目 / SIMULATOR_UDIDS = 全台のスペース区切り)。
 # 2 台目以降は基準デバイスの clone（"<name> simtunnel-<i>"）を使う。
 # 起動済み・clone 済みならそのまま使う（冪等）。
+# SKIP_BOOT=1 の時は UDID を決めて書き出すだけで起動しない（アプリのビルドを起動の前に行うため。
+# 起動の直後は runner 全体が遅くなる。参照: PROJECT.md「アプリのビルドキャッシュ」）。
 set -euo pipefail
 
 DEVICE_NAME="${1:?usage: boot-simulator.sh <device-name> [count]}"
@@ -43,14 +45,20 @@ fi
   exit 1
 }
 
-for u in "${UDIDS[@]}"; do
-  echo "boot: ${u}"
-  # 未起動なら boot して完了まで待ち、起動済みなら即返る
-  xcrun simctl bootstatus "$u" -b
-done
+if [ "${SKIP_BOOT:-}" != "1" ]; then
+  for u in "${UDIDS[@]}"; do
+    echo "boot: ${u}"
+    # 未起動なら boot して完了まで待ち、起動済みなら即返る
+    xcrun simctl bootstatus "$u" -b
+  done
+fi
 
 {
   echo "SIMULATOR_UDID=${UDIDS[0]}"
   echo "SIMULATOR_UDIDS=${UDIDS[*]}"
 } >> "${GITHUB_ENV:-/dev/null}"
-echo "booted: ${UDIDS[*]}"
+if [ "${SKIP_BOOT:-}" = "1" ]; then
+  echo "resolved (not booted): ${UDIDS[*]}"
+else
+  echo "booted: ${UDIDS[*]}"
+fi

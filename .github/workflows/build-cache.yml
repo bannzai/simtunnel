@@ -64,18 +64,18 @@ jobs:
           key-prefix: app-dd-${{ inputs.build_scheme }}-${{ inputs.build_configuration }}
 
       # セッションと同じ Simulator を向け先にする（向け先が違うとビルドの設定が変わり、成果物が使われない）。
-      # 起動前の runner では xcodebuild が名前の指定で Simulator を見つけられなかったため、起動して UDID で渡す
-      # （実測: https://github.com/bannzai/simtunnel/actions/runs/47911046831 ）
-      - name: Simulator を起動
-        timeout-minutes: 15
+      # 名前の指定では起動前の Simulator を xcodebuild が見つけられなかった（実測: https://github.com/bannzai/simtunnel/actions/runs/47911046831 ）が、
+      # UDID の指定は起動前でも通るため、起動せずに UDID だけを決めて渡す（起動の直後は runner 全体が遅くなる。参照: PROJECT.md「アプリのビルドキャッシュ」）
+      - name: ビルドの向け先の Simulator を決める
+        timeout-minutes: 5
         env:
           DEVICE: ${{ inputs.device }}
+          SKIP_BOOT: "1"
         run: ./simtunnel/runner/boot-simulator.sh "$DEVICE"
 
       - name: アプリをビルド
         timeout-minutes: 30
         env:
-          BUILD_ONLY: "1"
           BUILD_PROJECT: ${{ inputs.build_project }}
           BUILD_SCHEME: ${{ inputs.build_scheme }}
           BUILD_CONFIGURATION: ${{ inputs.build_configuration }}
