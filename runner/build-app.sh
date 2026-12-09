@@ -1,6 +1,7 @@
 #!/bin/bash
 # BUILD_PROJECT (.xcodeproj / .xcworkspace) を BUILD_SCHEME で SIMULATOR_UDID の Simulator 向けにビルドする。
-# Simulator は起動していなくてよい。install / launch は install-built-app.sh が行う
+# Simulator は起動していなくてよい。ビルドした .app のパスを BUILT_APP_PATH として GITHUB_ENV に書き出し、
+# install / launch は install-built-app.sh が行う
 # （ビルドを Simulator の起動の前に行うため分けている。参照: PROJECT.md「アプリのビルドキャッシュ」）。
 set -euo pipefail
 
@@ -47,3 +48,6 @@ xcodebuild "${BUILD_ARGS[@]}" >"${WORK}/app-build.log" 2>&1 || {
 # ビルドキャッシュが効いたかを run のログから読めるようにする（コンパイルの数が少ないほど復元した成果物が使われている）
 echo "build: ${SECONDS} seconds, compile tasks: $(grep -c -E '^(SwiftCompile|CompileC) ' "${WORK}/app-build.log" || true)"
 
+APP_PATH=$(find "${DD}/Build/Products/${CONFIGURATION}-iphonesimulator" -maxdepth 1 -name "*.app" -type d | head -1)
+[ -n "$APP_PATH" ] || { echo "ビルド後に .app が見つからない" >&2; exit 1; }
+echo "BUILT_APP_PATH=${APP_PATH}" >> "${GITHUB_ENV:-/dev/null}"

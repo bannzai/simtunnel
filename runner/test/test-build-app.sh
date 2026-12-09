@@ -13,6 +13,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# 引数の理由を標準エラーに出してテストを失敗で終える
+fail() {
+  echo "test-build-app: FAIL: $1" >&2
+  exit 1
+}
+
 mkdir -p "$BIN_DIR" "$WORKSPACE" "$RUNNER_TEMP_DIR" "$LOG_DIR"
 touch "$WORKSPACE/App.xcodeproj"
 
@@ -39,6 +45,8 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+# TEST_NO_APP=1 の時は .app を作らない (ビルドが成果物を残さなかった時を再現する)
+[ "${TEST_NO_APP:-}" != "1" ] || exit 0
 APP_DIR="${DERIVED_DATA}/Build/Products/${CONFIGURATION}-iphonesimulator/App.app"
 mkdir -p "$APP_DIR"
 cat >"${APP_DIR}/Info.plist" <<'PLIST'
@@ -58,8 +66,11 @@ chmod +x "${BIN_DIR}/xcodebuild" "${BIN_DIR}/xcrun"
 
 run_build() {
   rm -f "${LOG_DIR}/xcodebuild-args" "${LOG_DIR}/xcrun-calls"
+  : >"${LOG_DIR}/github-env"
   env \
     -u BUILD_EXTRA_ARGS \
+    -u TEST_NO_APP \
+    GITHUB_ENV="${LOG_DIR}/github-env" \
     PATH="${BIN_DIR}:$PATH" \
     TEST_LOG_DIR="$LOG_DIR" \
     GITHUB_WORKSPACE="$WORKSPACE" \
@@ -114,14 +125,22 @@ build
 EOF
 assert_xcodebuild_args "${TEST_ROOT}/expected-with-extra-args"
 
-# 引数の理由を標準エラーに出してテストを失敗で終える
-fail() {
-  echo "test-build-app: FAIL: $1" >&2
-  exit 1
-}
-
 # ビルドだけを行い、install / launch しない（Simulator の起動の前に動かすため）
+run_build
 [ ! -e "${LOG_DIR}/xcrun-calls" ] || fail "build-app.sh が simctl を呼んだ"
+
+# ビルドした .app のパスを GITHUB_ENV に書き出す (install-built-app.sh が読む)
+APP_PATH="${WORKSPACE}/app-dd/Build/Products/Debug-iphonesimulator/App.app"
+printf '%s\n' "BUILT_APP_PATH=${APP_PATH}" | diff -u - "${LOG_DIR}/github-env" || fail "BUILT_APP_PATH の書き出しが想定と違う"
+
+# configuration を変えた時は、その configuration の .app を書き出す
+run_build BUILD_CONFIGURATION=Release
+printf '%s\n' "BUILT_APP_PATH=${WORKSPACE}/app-dd/Build/Products/Release-iphonesimulator/App.app" | diff -u - "${LOG_DIR}/github-env" || fail "Release の BUILT_APP_PATH が想定と違う"
+
+# ビルドが .app を残さなかった時は失敗し、BUILT_APP_PATH を書き出さない
+# 上のビルドが残した .app を拾わないよう、まだビルドしていない configuration で確かめる
+if run_build TEST_NO_APP=1 BUILD_CONFIGURATION=Profile 2>/dev/null; then fail ".app が無いのにビルドが成功した"; fi
+[ ! -s "${LOG_DIR}/github-env" ] || fail ".app が無いのに BUILT_APP_PATH を書き出した"
 
 # install-built-app.sh を偽の xcrun で動かす。引数は env に渡す変数。simctl の呼び出しを xcrun-calls に記録する
 run_install() {
@@ -130,31 +149,32 @@ run_install() {
     -u SIMULATOR_UDIDS \
     PATH="${BIN_DIR}:$PATH" \
     TEST_LOG_DIR="$LOG_DIR" \
-    GITHUB_WORKSPACE="$WORKSPACE" \
     SIMULATOR_UDID="simulator-1" \
-    BUILD_CONFIGURATION="Debug" \
+    BUILT_APP_PATH="$APP_PATH" \
     "$@" \
     "${REPO_ROOT}/runner/install-built-app.sh" >/dev/null
 }
 
-# install-built-app.sh: build-app.sh がビルドした .app を渡した Simulator に install / launch する
+# install-built-app.sh: BUILT_APP_PATH の .app を渡した Simulator に install / launch する
 run_install
 printf '%s\n' \
-  "simctl install simulator-1 ${WORKSPACE}/app-dd/Build/Products/Debug-iphonesimulator/App.app" \
+  "simctl install simulator-1 ${APP_PATH}" \
   "simctl launch simulator-1 com.example.App" >"${TEST_ROOT}/expected-install-one"
 diff -u "${TEST_ROOT}/expected-install-one" "${LOG_DIR}/xcrun-calls" || fail "1 台への install / launch が想定と違う"
 
 # 複数台では SIMULATOR_UDIDS の各台に行い、起動引数を launch に渡す
 run_install SIMULATOR_UDIDS="simulator-1 simulator-2" LAUNCH_ARGS="-UITEST 1"
 printf '%s\n' \
-  "simctl install simulator-1 ${WORKSPACE}/app-dd/Build/Products/Debug-iphonesimulator/App.app" \
+  "simctl install simulator-1 ${APP_PATH}" \
   "simctl launch simulator-1 com.example.App -UITEST 1" \
-  "simctl install simulator-2 ${WORKSPACE}/app-dd/Build/Products/Debug-iphonesimulator/App.app" \
+  "simctl install simulator-2 ${APP_PATH}" \
   "simctl launch simulator-2 com.example.App -UITEST 1" >"${TEST_ROOT}/expected-install-two"
 diff -u "${TEST_ROOT}/expected-install-two" "${LOG_DIR}/xcrun-calls" || fail "複数台への install / launch が想定と違う"
 
-# ビルドしていない configuration の .app は無いため、install せずに失敗する
-if run_install BUILD_CONFIGURATION=Release 2>/dev/null; then fail ".app が無いのに install が成功した"; fi
+# BUILT_APP_PATH が無い・指す .app が無い時は、install せずに失敗する
+if run_install BUILT_APP_PATH= 2>/dev/null; then fail "BUILT_APP_PATH 無しで install が成功した"; fi
+[ ! -e "${LOG_DIR}/xcrun-calls" ] || fail "BUILT_APP_PATH 無しで simctl を呼んだ"
+if run_install BUILT_APP_PATH="${WORKSPACE}/missing.app" 2>/dev/null; then fail ".app が無いのに install が成功した"; fi
 [ ! -e "${LOG_DIR}/xcrun-calls" ] || fail ".app が無いのに simctl を呼んだ"
 
 # 向け先の Simulator が無い時は、ビルドを始めずに失敗する

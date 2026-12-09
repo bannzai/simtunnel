@@ -271,7 +271,6 @@ jobs:
         if: inputs.build_project != ''
         timeout-minutes: 15
         env:
-          BUILD_CONFIGURATION: ${{ inputs.build_configuration }}
           LAUNCH_ARGS: ${{ inputs.launch_args }}
         run: ./simtunnel/runner/install-built-app.sh
 

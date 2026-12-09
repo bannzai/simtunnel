@@ -1,14 +1,11 @@
 #!/bin/bash
-# build-app.sh がビルドした .app を SIMULATOR_UDIDS（無ければ SIMULATOR_UDID）の各 Simulator に install / launch する。
+# build-app.sh がビルドした .app (BUILT_APP_PATH) を SIMULATOR_UDIDS（無ければ SIMULATOR_UDID）の各 Simulator に install / launch する。
 # bundle id はビルド成果物の Info.plist から取得するため指定不要。
 set -euo pipefail
 
 : "${SIMULATOR_UDID:?SIMULATOR_UDID が未設定}"
-
-# 置き場所と configuration の既定は build-app.sh と同じ（GITHUB_WORKSPACE の無い手元の実行はカレントを workspace とし、
-# configuration は session.yml の build_configuration の既定の Debug）
-APP_PATH=$(find "${GITHUB_WORKSPACE:-$(pwd)}/app-dd/Build/Products/${BUILD_CONFIGURATION:-Debug}-iphonesimulator" -maxdepth 1 -name "*.app" -type d | head -1)
-[ -n "$APP_PATH" ] || { echo "ビルド後に .app が見つからない" >&2; exit 1; }
+APP_PATH="${BUILT_APP_PATH:?BUILT_APP_PATH が未設定 (build-app.sh が書き出す)}"
+[ -d "$APP_PATH" ] || { echo ".app が無い: ${APP_PATH}" >&2; exit 1; }
 BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "${APP_PATH}/Info.plist")
 
 # 起動引数は workflow の「入力を検証」step で文字種・個数・長さを絞ってある。値は public な run ログに出さない。

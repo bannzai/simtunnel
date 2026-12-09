@@ -23,16 +23,16 @@ set -euo pipefail
 printf '%s\n' "$*" >>"${TEST_LOG_DIR}/xcrun-calls"
 case "$*" in
   "simctl list devices available --json")
-    cat <<'JSON'
+    cat <<JSON
 {"devices":{
   "com.apple.CoreSimulator.SimRuntime.iOS-26-2":[{"name":"iPhone 17","udid":"old-17"}],
-  "com.apple.CoreSimulator.SimRuntime.iOS-26-5":[{"name":"iPhone 17","udid":"new-17"}]
+  "com.apple.CoreSimulator.SimRuntime.iOS-26-5":[{"name":"iPhone 17","udid":"new-17"}$(cat "${TEST_LOG_DIR}/clones" 2>/dev/null || true)]
 }}
 JSON
     ;;
   "simctl list devices --json")
     state=$(cat "${TEST_LOG_DIR}/state" 2>/dev/null || echo Shutdown)
-    printf '{"devices":{"r":[{"udid":"new-17","state":"%s"}]}}\n' "$state"
+    printf '{"devices":{"r":[{"udid":"new-17","state":"%s"},{"udid":"clone-of-new-17","state":"%s"}]}}\n' "$state" "$state"
     [ "$state" != "Shutting Down" ] || echo Shutdown >"${TEST_LOG_DIR}/state"
     ;;
   "simctl bootstatus "*)
@@ -44,6 +44,8 @@ JSON
     echo "$result" >"${TEST_LOG_DIR}/state"
     ;;
   "simctl clone "*)
+    # 作った clone を次の一覧に載せる (2 回目の呼び出しが clone を作り直さないことを確かめるため)
+    printf ',{"name":"%s","udid":"clone-of-%s"}' "${*:4}" "$3" >>"${TEST_LOG_DIR}/clones"
     echo "clone-of-$3"
     ;;
 esac
@@ -79,6 +81,14 @@ grep -qx 'simctl clone new-17 iPhone 17 simtunnel-2' "${LOG_DIR}/xcrun-calls" ||
 ! grep -q 'bootstatus' "${LOG_DIR}/xcrun-calls" || fail "SKIP_BOOT=1 の複数台で起動した"
 printf '%s\n' "SIMULATOR_UDID=new-17" "SIMULATOR_UDIDS=new-17 clone-of-new-17" | diff -u - "${LOG_DIR}/github-env" || fail "SKIP_BOOT=1 の複数台の書き出しが想定と違う"
 
+# workflow と同じく SKIP_BOOT=1 の後に起動の呼び出しをすると、1 回目に作った clone を作り直さずに使い、全台を起動する
+cp "${LOG_DIR}/github-env" "${TEST_ROOT}/github-env-skip-boot"
+run_boot "${REPO_ROOT}/runner/boot-simulator.sh" "iPhone 17" 2
+! grep -q 'simctl clone' "${LOG_DIR}/xcrun-calls" || fail "2 回目の呼び出しで clone を作り直した"
+grep -qx 'simctl bootstatus clone-of-new-17 -b' "${LOG_DIR}/xcrun-calls" || fail "2 回目の呼び出しで clone を起動していない"
+diff -u "${TEST_ROOT}/github-env-skip-boot" "${LOG_DIR}/github-env" || fail "1 回目と 2 回目で書き出した UDID が違う"
+: >"${LOG_DIR}/clones"
+
 # SKIP_BOOT が 1 以外の値の時は起動する
 run_boot SKIP_BOOT=0 "${REPO_ROOT}/runner/boot-simulator.sh" "iPhone 17"
 grep -qx 'simctl bootstatus new-17 -b' "${LOG_DIR}/xcrun-calls" || fail "SKIP_BOOT=0 で起動していない"
@@ -92,6 +102,11 @@ printf '%s\n' "Shutting Down" >"${LOG_DIR}/boot-results"
 run_boot "${REPO_ROOT}/runner/boot-simulator.sh" "iPhone 17" || fail "Shutting Down の後に起動し直して成功していない"
 [ "$(grep -c '^simctl bootstatus new-17 -b$' "${LOG_DIR}/xcrun-calls")" = 2 ] || fail "Shutting Down の後に 1 回だけ起動し直していない"
 printf '%s\n' "SIMULATOR_UDID=new-17" "SIMULATOR_UDIDS=new-17" | diff -u - "${LOG_DIR}/github-env" || fail "起動し直した時の書き出しが想定と違う"
+
+# 2 回続けて Shutting Down になっても、3 回目で起動すれば成功する (上限の 3 回の内側の境界)
+printf '%s\n' "Shutting Down" "Shutting Down" >"${LOG_DIR}/boot-results"
+run_boot "${REPO_ROOT}/runner/boot-simulator.sh" "iPhone 17" || fail "3 回目の起動で成功していない"
+[ "$(grep -c '^simctl bootstatus new-17 -b$' "${LOG_DIR}/xcrun-calls")" = 3 ] || fail "3 回目の起動の回数が想定と違う"
 
 # 3 回とも Booted にならない時は、起動を 3 回で止めて失敗し、UDID を書き出さない
 printf '%s\n' "Shutting Down" "Shutting Down" "Shutting Down" "Booted" >"${LOG_DIR}/boot-results"
