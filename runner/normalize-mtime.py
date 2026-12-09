@@ -20,6 +20,11 @@ GITLINK_MODE = "160000"
 
 
 def main() -> int:
+    """引数のリポジトリ（省略時はカレントディレクトリ）で、git が追跡するファイルの更新時刻とアクセス時刻を書き換える。
+
+    揃えたファイルの数を標準出力に 1 行出して 0 を返す。作業ツリーに無いファイルと submodule は飛ばす。
+    git ls-files が失敗した時は例外で終わる。
+    """
     root = sys.argv[1] if len(sys.argv) > 1 else "."
     count = 0
     for entry in subprocess.run(

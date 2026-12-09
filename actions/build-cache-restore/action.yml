@@ -23,16 +23,13 @@ outputs:
 runs:
   using: composite
   steps:
-    # Xcode の版が違う成果物は使えないため、キーに版を含める
     - id: key
       shell: bash
       env:
+        ACTION_PATH: ${{ github.action_path }}
         KEY_PREFIX: ${{ inputs.key-prefix }}
         COMMIT_SHA: ${{ github.sha }}
-      run: |
-        xcode=$(xcodebuild -version | tr '\n' '_' | tr ' ' '.')
-        echo "restore-prefix=${KEY_PREFIX}-${xcode}-" >> "$GITHUB_OUTPUT"
-        echo "key=${KEY_PREFIX}-${xcode}-${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
+      run: bash "${ACTION_PATH}/../../runner/build-cache-key.sh" >> "$GITHUB_OUTPUT"
 
     # この commit のキャッシュが無い時は、同じブランチかデフォルトブランチの最も新しいキャッシュを使う
     # （actions/cache は、ブランチの run から同じブランチとデフォルトブランチのキャッシュだけを読める。

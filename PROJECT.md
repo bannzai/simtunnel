@@ -668,6 +668,7 @@ simtunnel/
 │   ├── session.yml                   # reusable workflow (workflow_call): Simulator セッションの実体
 │   ├── simulator-session.yml         # workflow_dispatch: simtunnel 自身用の薄いラッパー（session.yml を呼ぶ）
 │   ├── build-cache.yml               # reusable workflow (workflow_call): build_project のビルドキャッシュを作って保存する
+│   ├── simulator-build-cache.yml     # push (main) / workflow_dispatch: simtunnel 自身のサンプルアプリのビルドキャッシュを作る（build-cache.yml を呼ぶ）
 │   ├── macos-session.yml             # reusable workflow (workflow_call): macOS アプリセッションの実体（WDA-mac）
 │   ├── macos-app-session.yml         # workflow_dispatch: macOS 用の薄いラッパー（macos-session.yml を呼ぶ）
 │   ├── macos-app-spike.yml           # workflow_dispatch: macOS アプリ対応の go/no-go スパイク（issue #23 / 検証専用）
@@ -686,6 +687,8 @@ simtunnel/
 │   ├── install-artifact-app.sh       # app_artifact（caller build job の成果物）の .app を install / launch
 │   ├── build-app.sh                  # build_project / build_scheme を runner 上でビルドして install / launch
 │   ├── normalize-mtime.py            # git が追跡するファイルの更新時刻を内容から決めた時刻に揃える（ビルドキャッシュ用）
+│   ├── build-cache-key.sh            # ビルドキャッシュのキー（prefix + Xcode の版 + commit）を決める
+│   ├── should-save-build-cache.sh    # ビルドキャッシュを保存するか（デフォルトブランチで未保存の時だけ）を決める
 │   ├── build-macos-app.sh            # macOS アプリ（サンプル or build_project）をビルドして .app パス / bundle id を出力
 │   ├── launch-macos-app.sh           # ビルド済み .app を LaunchServices 登録して起動（bundleId セッション用）
 │   ├── run-maestro.sh                # caller repo の .maestro/flows/simtunnel/setup.yml を自動検出して実行（無ければスキップ）
@@ -698,6 +701,7 @@ simtunnel/
 │   ├── test/test-agentd.py           # agentd の許可リスト検証（xcrun をスタブに差し替えて実行）
 │   ├── test/test-build-app.sh        # build-app.sh の xcodebuild の引数と、BUILD_ONLY=1 で install / launch しないことの検証
 │   ├── test/test-normalize-mtime.sh  # normalize-mtime.py が内容の同じファイルを同じ時刻に揃えることの検証
+│   ├── test/test-build-cache-scripts.sh # build-cache-key.sh のキーと should-save-build-cache.sh の判定の検証
 │   ├── test/test-install-app.sh      # install-app.sh が app_zip_url の資格情報をログに出さないことの検証（curl 等をスタブに差し替えて実行）
 │   ├── test/test-set-simulator-language.sh # set-simulator-language.sh の入力の検証と simctl の呼び出しの検証（xcrun をスタブに差し替えて実行）
 │   ├── bridge.sh                     # socat: tailscale IF → 指定ポート（直接到達可能ならスキップ）

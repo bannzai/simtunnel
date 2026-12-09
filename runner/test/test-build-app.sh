@@ -126,20 +126,7 @@ grep -q '^simctl launch simulator-1 com.example.App' "${LOG_DIR}/xcrun-calls" ||
 
 # BUILD_ONLY=1: セッションと同じ引数でビルドだけを行い、install / launch しない
 run_build BUILD_ONLY=1
-cat >"${TEST_ROOT}/expected-build-only" <<EOF
--project
-${WORKSPACE}/App.xcodeproj
--scheme
-App
--destination
-platform=iOS Simulator,id=simulator-1
--derivedDataPath
-${WORKSPACE}/app-dd
--configuration
-Debug
-build
-EOF
-assert_xcodebuild_args "${TEST_ROOT}/expected-build-only"
+assert_xcodebuild_args "${TEST_ROOT}/expected-without-extra-args"
 [ ! -e "${LOG_DIR}/xcrun-calls" ] || fail "BUILD_ONLY=1 で simctl を呼んだ"
 
 # 向け先の Simulator が無い時は、ビルドを始めずに失敗する
