@@ -15,7 +15,8 @@ trap cleanup EXIT
 
 mkdir -p "$BIN_DIR" "$LOG_DIR"
 
-# 古いランタイムにも同名のデバイスがある一覧を返す（最新ランタイムの UDID を選ぶことを確かめるため）
+# 古いランタイムにも同名のデバイスがある一覧を返す（最新ランタイムの UDID を選ぶことを確かめるため）。
+# bootstatus は boot-results の先頭行の状態 (無ければ Booted) を state に書き、Shutting Down は次に一覧を読むと Shutdown になる
 cat >"${BIN_DIR}/xcrun" <<'EOF'
 #!/bin/bash
 set -euo pipefail
@@ -28,6 +29,19 @@ case "$*" in
   "com.apple.CoreSimulator.SimRuntime.iOS-26-5":[{"name":"iPhone 17","udid":"new-17"}]
 }}
 JSON
+    ;;
+  "simctl list devices --json")
+    state=$(cat "${TEST_LOG_DIR}/state" 2>/dev/null || echo Shutdown)
+    printf '{"devices":{"r":[{"udid":"new-17","state":"%s"}]}}\n' "$state"
+    [ "$state" != "Shutting Down" ] || echo Shutdown >"${TEST_LOG_DIR}/state"
+    ;;
+  "simctl bootstatus "*)
+    result=Booted
+    if [ -s "${TEST_LOG_DIR}/boot-results" ]; then
+      result=$(head -1 "${TEST_LOG_DIR}/boot-results")
+      sed -i.bak 1d "${TEST_LOG_DIR}/boot-results"
+    fi
+    echo "$result" >"${TEST_LOG_DIR}/state"
     ;;
   "simctl clone "*)
     echo "clone-of-$3"
@@ -44,7 +58,7 @@ fail() {
 
 # boot-simulator.sh を偽の xcrun と空の GITHUB_ENV で動かす。引数は env に渡す変数とスクリプトの引数
 run_boot() {
-  rm -f "${LOG_DIR}/xcrun-calls" "${LOG_DIR}/github-env"
+  rm -f "${LOG_DIR}/xcrun-calls" "${LOG_DIR}/github-env" "${LOG_DIR}/state"
   : >"${LOG_DIR}/github-env"
   env -u SKIP_BOOT PATH="${BIN_DIR}:$PATH" TEST_LOG_DIR="$LOG_DIR" GITHUB_ENV="${LOG_DIR}/github-env" "$@" >/dev/null
 }
@@ -72,5 +86,17 @@ grep -qx 'simctl bootstatus new-17 -b' "${LOG_DIR}/xcrun-calls" || fail "SKIP_BO
 # 無いデバイス名は、SKIP_BOOT=1 でも失敗して何も書き出さない
 if run_boot SKIP_BOOT=1 "${REPO_ROOT}/runner/boot-simulator.sh" "iPhone 99" 2>/dev/null; then fail "無いデバイスで成功した"; fi
 [ ! -s "${LOG_DIR}/github-env" ] || fail "無いデバイスで UDID を書き出した"
+
+# 起動の直後に Shutting Down へ移った時は、Shutdown を待って起動し直し、成功する
+printf '%s\n' "Shutting Down" >"${LOG_DIR}/boot-results"
+run_boot "${REPO_ROOT}/runner/boot-simulator.sh" "iPhone 17"
+[ "$(grep -c '^simctl bootstatus new-17 -b$' "${LOG_DIR}/xcrun-calls")" = 2 ] || fail "Shutting Down の後に 1 回だけ起動し直していない"
+printf '%s\n' "SIMULATOR_UDID=new-17" "SIMULATOR_UDIDS=new-17" | diff -u - "${LOG_DIR}/github-env" || fail "起動し直した時の書き出しが想定と違う"
+
+# 3 回とも Booted にならない時は、起動を 3 回で止めて失敗し、UDID を書き出さない
+printf '%s\n' "Shutting Down" "Shutting Down" "Shutting Down" "Booted" >"${LOG_DIR}/boot-results"
+if run_boot "${REPO_ROOT}/runner/boot-simulator.sh" "iPhone 17" 2>/dev/null; then fail "起動できないのに成功した"; fi
+[ "$(grep -c '^simctl bootstatus new-17 -b$' "${LOG_DIR}/xcrun-calls")" = 3 ] || fail "起動を 3 回で止めていない"
+[ ! -s "${LOG_DIR}/github-env" ] || fail "起動できないのに UDID を書き出した"
 
 echo "test-boot-simulator: PASS"
