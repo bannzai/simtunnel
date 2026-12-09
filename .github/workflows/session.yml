@@ -187,6 +187,15 @@ jobs:
           path: wda-dd/Build/Products
           key: wda-${{ env.WDA_REF }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}
 
+      # 保存はしない（デフォルトブランチの build-cache.yml が保存する）。Simulator の起動より前に置く
+      # （起動の直後はキーを求める xcodebuild -version が 1 分を超える。参照: PROJECT.md「アプリのビルドキャッシュ」）
+      - name: ビルドキャッシュを復元
+        if: inputs.build_project != ''
+        uses: ./simtunnel/actions/build-cache-restore
+        with:
+          path: app-dd
+          key-prefix: app-dd-${{ inputs.build_scheme }}-${{ inputs.build_configuration }}
+
       # 検証のスクリプトは simtunnel の checkout 後でないと呼べないため、「入力を検証」とは別の step で Simulator の起動前に行う
       - name: 端末の言語の入力を検証
         env:
@@ -236,14 +245,6 @@ jobs:
           APP_DIR: artifact-app
           LAUNCH_ARGS: ${{ inputs.launch_args }}
         run: ./simtunnel/runner/install-artifact-app.sh
-
-      # 保存はしない（デフォルトブランチの build-cache.yml が保存する。参照: PROJECT.md「アプリのビルドキャッシュ」）
-      - name: ビルドキャッシュを復元
-        if: inputs.build_project != ''
-        uses: ./simtunnel/actions/build-cache-restore
-        with:
-          path: app-dd
-          key-prefix: app-dd-${{ inputs.build_scheme }}-${{ inputs.build_configuration }}
 
       - name: アプリをビルドして install / launch
         if: inputs.build_project != ''
