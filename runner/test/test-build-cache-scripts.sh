@@ -59,14 +59,15 @@ if OUTPUT=$(key KEY_PREFIX=app COMMIT_SHA=abc123 2>/dev/null); then fail "Xcode 
 assert_equal "${OUTPUT:-}" "" "Xcode の版が空の時の出力"
 
 # --- should-save-build-cache.sh ---
-assert_equal "$(should_save REF_NAME=main DEFAULT_BRANCH=main CACHE_HIT=false)" "save=true" "デフォルトブランチで未保存"
-assert_equal "$(should_save REF_NAME=main DEFAULT_BRANCH=main CACHE_HIT=)" "save=true" "デフォルトブランチで cache-hit が空 (キャッシュが 1 つも無い時の actions/cache の出力)"
-assert_equal "$(should_save REF_NAME=develop DEFAULT_BRANCH=develop CACHE_HIT=false)" "save=true" "デフォルトブランチが main 以外"
-assert_equal "$(should_save REF_NAME=main DEFAULT_BRANCH=main CACHE_HIT=true)" "save=false" "デフォルトブランチで同じキーが既にある"
-assert_equal "$(should_save REF_NAME=feature DEFAULT_BRANCH=main CACHE_HIT=false)" "save=false" "デフォルトブランチ以外"
-assert_equal "$(should_save REF_NAME=feature DEFAULT_BRANCH=main CACHE_HIT=true)" "save=false" "デフォルトブランチ以外で同じキーが既にある"
-assert_equal "$(should_save REF_NAME=main-2 DEFAULT_BRANCH=main CACHE_HIT=false)" "save=false" "デフォルトブランチの名前で始まる別のブランチ"
-if should_save REF_NAME= DEFAULT_BRANCH=main >/dev/null 2>&1; then fail "REF_NAME が空で成功した"; fi
-if should_save REF_NAME=main DEFAULT_BRANCH= >/dev/null 2>&1; then fail "DEFAULT_BRANCH が空で成功した"; fi
+assert_equal "$(should_save REF=refs/heads/main DEFAULT_BRANCH=main CACHE_HIT=false)" "save=true" "デフォルトブランチで未保存"
+assert_equal "$(should_save REF=refs/heads/main DEFAULT_BRANCH=main CACHE_HIT=)" "save=true" "デフォルトブランチで cache-hit が空 (キャッシュが 1 つも無い時の actions/cache の出力)"
+assert_equal "$(should_save REF=refs/heads/develop DEFAULT_BRANCH=develop CACHE_HIT=false)" "save=true" "デフォルトブランチが main 以外"
+assert_equal "$(should_save REF=refs/heads/main DEFAULT_BRANCH=main CACHE_HIT=true)" "save=false" "デフォルトブランチで同じキーが既にある"
+assert_equal "$(should_save REF=refs/heads/feature DEFAULT_BRANCH=main CACHE_HIT=false)" "save=false" "デフォルトブランチ以外"
+assert_equal "$(should_save REF=refs/heads/feature DEFAULT_BRANCH=main CACHE_HIT=true)" "save=false" "デフォルトブランチ以外で同じキーが既にある"
+assert_equal "$(should_save REF=refs/heads/main-2 DEFAULT_BRANCH=main CACHE_HIT=false)" "save=false" "デフォルトブランチの名前で始まる別のブランチ"
+assert_equal "$(should_save REF=refs/tags/main DEFAULT_BRANCH=main CACHE_HIT=false)" "save=false" "デフォルトブランチと同じ名前の tag"
+if should_save REF= DEFAULT_BRANCH=main >/dev/null 2>&1; then fail "REF が空で成功した"; fi
+if should_save REF=refs/heads/main DEFAULT_BRANCH= >/dev/null 2>&1; then fail "DEFAULT_BRANCH が空で成功した"; fi
 
 echo "test-build-cache-scripts: PASS"
