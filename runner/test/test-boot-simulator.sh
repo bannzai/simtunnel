@@ -89,7 +89,7 @@ if run_boot SKIP_BOOT=1 "${REPO_ROOT}/runner/boot-simulator.sh" "iPhone 99" 2>/d
 
 # 起動の直後に Shutting Down へ移った時は、Shutdown を待って起動し直し、成功する
 printf '%s\n' "Shutting Down" >"${LOG_DIR}/boot-results"
-run_boot "${REPO_ROOT}/runner/boot-simulator.sh" "iPhone 17"
+run_boot "${REPO_ROOT}/runner/boot-simulator.sh" "iPhone 17" || fail "Shutting Down の後に起動し直して成功していない"
 [ "$(grep -c '^simctl bootstatus new-17 -b$' "${LOG_DIR}/xcrun-calls")" = 2 ] || fail "Shutting Down の後に 1 回だけ起動し直していない"
 printf '%s\n' "SIMULATOR_UDID=new-17" "SIMULATOR_UDIDS=new-17" | diff -u - "${LOG_DIR}/github-env" || fail "起動し直した時の書き出しが想定と違う"
 
