@@ -467,6 +467,49 @@ jobs:
       TS_OIDC_AUDIENCE: ${{ secrets.TS_OIDC_AUDIENCE }}
 ```
 
+#### アプリのビルドキャッシュ
+
+セッションの run は毎回新しい runner で動き、アプリを最初からビルドし直す。デフォルトブランチでビルドした中間成果物（DerivedData 等）を Actions cache に保存し、セッションの run で復元して、変わったファイルの分だけビルドする。
+
+- 復元と保存は composite action（`actions/build-cache-restore`・`actions/build-cache-save`）が行う。復元の action は、復元の後に `runner/normalize-mtime.py` で git が追跡するファイルの更新時刻を内容から決めた時刻に揃える。`actions/checkout` は全ファイルの更新時刻を checkout した時刻にするため、揃えないと Xcode が全ファイルを変更ありとして扱い、復元した成果物が使われない（実測: サンプルアプリで、揃えない時はコンパイル 7 件すべてをやり直し、揃えた時は 2 件。 https://github.com/bannzai/simtunnel/actions/runs/47912478369 の no-mtime と no-defaults の job）
+- 保存はデフォルトブランチの run でだけ行う。Actions cache は、ブランチの run から同じブランチとデフォルトブランチのキャッシュだけを読める（ https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching の「Restrictions for accessing a cache」）ため、デフォルトブランチのキャッシュが全ブランチのセッションで使える。ブランチごとに保存すると、他のブランチが読めない成果物でリポジトリごとの容量（10GB）が埋まる
+- キーは `<key-prefix>-<Xcode の版>-<commit>`。同じ commit のキャッシュが無い時は、同じ prefix と Xcode の版の最も新しいキャッシュを復元する
+- `build_project` で呼ぶ caller: `session.yml` が復元までを行う。保存のために、caller にデフォルトブランチへの push で `build-cache.yml` を呼ぶ workflow を足す。`with:` には `session.yml` に渡すのと同じ `runner`・`device`・`build_project`・`build_scheme`・`build_configuration`・`build_extra_args` を書く（違うとキーかビルドの設定が合わず、成果物が使われない）
+- build job + artifact の caller（Flutter 等）: caller の build job が、checkout の後に `bannzai/simtunnel/actions/build-cache-restore@<sha>`、ビルドの後に `bannzai/simtunnel/actions/build-cache-save@<sha>` を呼ぶ。`path` にはそのビルドの中間成果物の置き場所を書く。保存のために、同じ build job をデフォルトブランチへの push でも動かす
+
+```yaml
+# build_project で呼ぶ caller の .github/workflows/simulator-build-cache.yml
+name: simulator-build-cache
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: simulator-build-cache
+  cancel-in-progress: true
+
+jobs:
+  build-cache:
+    permissions:
+      contents: read
+    uses: bannzai/simtunnel/.github/workflows/build-cache.yml@<sha>
+    with:
+      build_project: MyApp.xcodeproj
+      build_scheme: MyApp
+```
+
+実測（2026-12-07〜08 / macos-26 / Xcode 26.6。方式を比べるための実測用ブランチの run）:
+
+| 対象 | キャッシュなしのビルド | 同じ commit の 2 回目 | 1 ファイルだけ変えた commit | 復元にかかる時間 |
+| --- | --- | --- | --- | --- |
+| bannzai/Signalarm（SwiftUI） | 342 秒 | 73 秒 | 62 秒 | 64 秒 |
+| bannzai/Pilll（Flutter。`flutter build ios --simulator`） | 728 秒 | 229 秒 | 194 秒 | 35 秒 |
+
+run: https://github.com/bannzai/Signalarm/actions/runs/47811352488 ・ https://github.com/bannzai/Signalarm/actions/runs/47815013587 ・ https://github.com/bannzai/Signalarm/actions/runs/47907597879 、 https://github.com/bannzai/Pilll/actions/runs/47811483889 ・ https://github.com/bannzai/Pilll/actions/runs/47907604063 ・ https://github.com/bannzai/Pilll/actions/runs/47909786155 （いずれも dd の job）
+
+採らなかった方式: Xcode のコンパイルキャッシュ（`COMPILATION_CACHE_ENABLE_CACHING=YES` で、コンパイルの結果を内容の hash で引く）だけを保存する方式。更新時刻を揃える処理が要らないが、同じ run で比べると遅かった（Signalarm は 317 秒が 182 秒、Pilll は 656 秒が 420 秒。上の run の cas の job）。
+
 #### オンボーディング突破用 Maestro flow の自動実行
 
 多くのアプリは初回起動時にオンボーディングがあり、毎セッション MCP の tap で突破するのは非効率。定型の突破を Maestro flow に任せ、以降の探索的な操作を WDA / MCP で行う。
@@ -624,11 +667,16 @@ simtunnel/
 ├── .github/workflows/
 │   ├── session.yml                   # reusable workflow (workflow_call): Simulator セッションの実体
 │   ├── simulator-session.yml         # workflow_dispatch: simtunnel 自身用の薄いラッパー（session.yml を呼ぶ）
+│   ├── build-cache.yml               # reusable workflow (workflow_call): build_project のビルドキャッシュを作って保存する
+│   ├── simulator-build-cache.yml     # push (main) / workflow_dispatch: simtunnel 自身のサンプルアプリのビルドキャッシュを作る（build-cache.yml を呼ぶ）
 │   ├── macos-session.yml             # reusable workflow (workflow_call): macOS アプリセッションの実体（WDA-mac）
 │   ├── macos-app-session.yml         # workflow_dispatch: macOS 用の薄いラッパー（macos-session.yml を呼ぶ）
 │   ├── macos-app-spike.yml           # workflow_dispatch: macOS アプリ対応の go/no-go スパイク（issue #23 / 検証専用）
 │   ├── mcp-ci.yml                    # pull_request (mcp/** の変更時): simtunnel-mcp の npm ci + 起動 smoke test（Secrets 不要）
-│   └── runner-test.yml               # pull_request (端末の言語の設定・agentd・ローカル CLI の変更時): test-set-simulator-language.sh / test-agentd.py / test-simtunnel.sh（Secrets 不要）
+│   └── runner-test.yml               # pull_request (端末の言語の設定・agentd・ローカル CLI・ビルドのスクリプトの変更時): runner/test と local/test のテスト（Secrets 不要）
+├── actions/
+│   ├── build-cache-restore/          # composite action: ビルドの中間成果物の復元 + ソースの更新時刻を揃える
+│   └── build-cache-save/             # composite action: ビルドの中間成果物の保存（デフォルトブランチの run だけ）
 ├── iOSProject/                       # iOS サンプルアプリ（SwiftUI + SwiftData / deployment target iOS 26.x）
 ├── macOSProject/                     # macOS サンプルアプリ（swiftc ビルドの最小 SwiftUI。操作結果を accessibilityIdentifier に反映）
 ├── runner/                           # GHA 側スクリプト
@@ -638,6 +686,9 @@ simtunnel/
 │   ├── install-app.sh                # app_zip_url の .app を install / launch（未指定ならスキップ）
 │   ├── install-artifact-app.sh       # app_artifact（caller build job の成果物）の .app を install / launch
 │   ├── build-app.sh                  # build_project / build_scheme を runner 上でビルドして install / launch
+│   ├── normalize-mtime.py            # git が追跡するファイルの更新時刻を内容から決めた時刻に揃える（ビルドキャッシュ用）
+│   ├── build-cache-key.sh            # ビルドキャッシュのキー（prefix + Xcode の版 + commit）を決める
+│   ├── should-save-build-cache.sh    # ビルドキャッシュを保存するか（デフォルトブランチで未保存の時だけ）を決める
 │   ├── build-macos-app.sh            # macOS アプリ（サンプル or build_project）をビルドして .app パス / bundle id を出力
 │   ├── launch-macos-app.sh           # ビルド済み .app を LaunchServices 登録して起動（bundleId セッション用）
 │   ├── run-maestro.sh                # caller repo の .maestro/flows/simtunnel/setup.yml を自動検出して実行（無ければスキップ）
@@ -648,6 +699,9 @@ simtunnel/
 │   ├── start-agentd.sh               # agentd.py をバックグラウンド起動して :8200 の応答を待つ
 │   ├── start-run-id-server.sh        # agentd の無い macOS セッションで :8200/status に run_id を返す（接続先の照合用）
 │   ├── test/test-agentd.py           # agentd の許可リスト検証（xcrun をスタブに差し替えて実行）
+│   ├── test/test-build-app.sh        # build-app.sh の xcodebuild の引数と、BUILD_ONLY=1 で install / launch しないことの検証
+│   ├── test/test-normalize-mtime.sh  # normalize-mtime.py が内容の同じファイルを同じ時刻に揃えることの検証
+│   ├── test/test-build-cache-scripts.sh # build-cache-key.sh のキーと should-save-build-cache.sh の判定の検証
 │   ├── test/test-install-app.sh      # install-app.sh が app_zip_url の資格情報をログに出さないことの検証（curl 等をスタブに差し替えて実行）
 │   ├── test/test-set-simulator-language.sh # set-simulator-language.sh の入力の検証と simctl の呼び出しの検証（xcrun をスタブに差し替えて実行）
 │   ├── bridge.sh                     # socat: tailscale IF → 指定ポート（直接到達可能ならスキップ）

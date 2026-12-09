@@ -1,0 +1,34 @@
+# simtunnel 自身のサンプルアプリ (iOSProject) のビルドキャッシュを作る workflow。
+# simulator-session.yml の sample_app のセッションが復元する。実体は build-cache.yml（reusable workflow）。
+# 他リポジトリの書き方は PROJECT.md「アプリのビルドキャッシュ」参照。
+# workflow_dispatch はブランチで build-cache.yml を確かめるためのもの（デフォルトブランチ以外の run は保存しない）。
+name: simulator-build-cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "iOSProject/**"
+      - ".github/workflows/build-cache.yml"
+      - ".github/workflows/simulator-build-cache.yml"
+      - "actions/build-cache-restore/**"
+      - "actions/build-cache-save/**"
+      - "runner/build-app.sh"
+      - "runner/boot-simulator.sh"
+      - "runner/normalize-mtime.py"
+      - "runner/build-cache-key.sh"
+      - "runner/should-save-build-cache.sh"
+  workflow_dispatch:
+
+concurrency:
+  group: simulator-build-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-cache:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-cache.yml
+    with:
+      build_project: iOSProject/iOSProject.xcodeproj
+      build_scheme: iOSProject

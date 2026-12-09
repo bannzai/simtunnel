@@ -1,6 +1,8 @@
 #!/bin/bash
 # BUILD_PROJECT (.xcodeproj / .xcworkspace) を BUILD_SCHEME でビルドして Simulator に install / launch する。
 # bundle id はビルド成果物の Info.plist から取得するため指定不要。
+# BUILD_ONLY=1 の時はビルドだけを行い、install / launch しない
+# （ビルドキャッシュを作る build-cache.yml 用。参照: PROJECT.md「アプリのビルドキャッシュ」）。
 set -euo pipefail
 
 UDID="${SIMULATOR_UDID:?SIMULATOR_UDID が未設定}"
@@ -36,11 +38,19 @@ if [[ "${BUILD_EXTRA_ARGS:-}" =~ [^[:space:]] ]]; then
 fi
 BUILD_ARGS+=(build)
 
+# bash が毎秒進める変数。0 にしてからビルドの所要秒数として読む
+SECONDS=0
 xcodebuild "${BUILD_ARGS[@]}" >"${WORK}/app-build.log" 2>&1 || {
   echo "アプリのビルドに失敗。ログ末尾:" >&2
   tail -n 150 "${WORK}/app-build.log" >&2
   exit 1
 }
+# ビルドキャッシュが効いたかを run のログから読めるようにする（コンパイルの数が少ないほど復元した成果物が使われている）
+echo "build: ${SECONDS} seconds, compile tasks: $(grep -c -E '^(SwiftCompile|CompileC) ' "${WORK}/app-build.log" || true)"
+
+if [ "${BUILD_ONLY:-}" = "1" ]; then
+  exit 0
+fi
 
 APP_PATH=$(find "${DD}/Build/Products/${CONFIGURATION}-iphonesimulator" -maxdepth 1 -name "*.app" -type d | head -1)
 [ -n "$APP_PATH" ] || { echo "ビルド後に .app が見つからない" >&2; exit 1; }

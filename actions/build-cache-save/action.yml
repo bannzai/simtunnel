@@ -1,0 +1,34 @@
+# アプリのビルドの中間成果物を actions/cache に保存する composite action。復元は actions/build-cache-restore が行う。
+# 設計と実測は PROJECT.md「アプリのビルドキャッシュ」参照。ビルドの直後に置く。
+name: build-cache-save
+description: アプリのビルドの中間成果物を、デフォルトブランチの run でだけ保存する
+
+inputs:
+  path:
+    description: "保存するパス（build-cache-restore の path と同じ値）"
+    required: true
+  key:
+    description: "build-cache-restore の outputs.key"
+    required: true
+  cache-hit:
+    description: "build-cache-restore の outputs.cache-hit（true なら同じキーが既にあるため保存しない）"
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - id: decide
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        REF: ${{ github.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        CACHE_HIT: ${{ inputs.cache-hit }}
+      run: bash "${ACTION_PATH}/../../runner/should-save-build-cache.sh" | tee -a "$GITHUB_OUTPUT"
+
+    - if: steps.decide.outputs.save == 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}

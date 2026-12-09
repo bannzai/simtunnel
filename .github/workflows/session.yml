@@ -237,6 +237,14 @@ jobs:
           LAUNCH_ARGS: ${{ inputs.launch_args }}
         run: ./simtunnel/runner/install-artifact-app.sh
 
+      # 保存はしない（デフォルトブランチの build-cache.yml が保存する。参照: PROJECT.md「アプリのビルドキャッシュ」）
+      - name: ビルドキャッシュを復元
+        if: inputs.build_project != ''
+        uses: ./simtunnel/actions/build-cache-restore
+        with:
+          path: app-dd
+          key-prefix: app-dd-${{ inputs.build_scheme }}-${{ inputs.build_configuration }}
+
       - name: アプリをビルドして install / launch
         if: inputs.build_project != ''
         timeout-minutes: 30
