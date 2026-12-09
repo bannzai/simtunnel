@@ -61,7 +61,7 @@ fail() {
 
 # boot-simulator.sh を偽の xcrun と空の GITHUB_ENV で動かす。引数は env に渡す変数とスクリプトの引数
 run_boot() {
-  rm -f "${LOG_DIR}/xcrun-calls" "${LOG_DIR}/github-env" "${LOG_DIR}/state" "${LOG_DIR}/state-after"
+  rm -f "${LOG_DIR}/xcrun-calls" "${LOG_DIR}/github-env" "${LOG_DIR}/state"
   : >"${LOG_DIR}/github-env"
   env -u SKIP_BOOT PATH="${BIN_DIR}:$PATH" TEST_LOG_DIR="$LOG_DIR" GITHUB_ENV="${LOG_DIR}/github-env" "$@" >/dev/null
 }
